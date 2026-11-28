@@ -33,6 +33,9 @@ DEFAULTS: Dict[str, Any] = {
 }
 MAX_TERMS = 60
 MAX_TEXT = 6000                    # chữ đưa cho model chấm (đầu bài là đủ để biết chủ đề)
+# Từ cấm trên KỊCH BẢN chỉ xét tiêu đề + đoạn mở đầu (28/11/2026, agent quản lý contabo: «markets» bắn khi kịch bản Kinh
+# Thánh kể chuyện chợ thời Chúa Giêsu). Thân bài để model chấm theo NGHĨA — nó được báo danh sách chủ đề kênh tránh.
+DENY_OPENING_CHARS = 500
 UNCONFIGURED = "NICHE_UNCONFIGURED"
 
 
@@ -175,6 +178,19 @@ def deny_hit(cfg: Dict[str, Any], text: str) -> str:
     return ""
 
 
+def opening(text: str, limit: int = DENY_OPENING_CHARS) -> str:
+    """Đoạn mở đầu của một bài: tới `limit` ký tự, cắt ở cuối câu gần nhất (không cắt giữa chữ)."""
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    head = s[:limit]
+    cut = max(head.rfind(". "), head.rfind("! "), head.rfind("? "), head.rfind("。"))
+    if cut >= limit // 3:
+        return head[:cut + 1]
+    sp = head.rfind(" ")
+    return head[:sp] if sp > 0 else head
+
+
 # ── chấm bằng model ───────────────────────────────────────────────────────────
 _CACHE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 _CACHE_MAX = 2000
@@ -194,7 +210,8 @@ def gate_model(cfg: Dict[str, Any]) -> str:
 
 
 def _key(cfg: Dict[str, Any], kind: str, text: str) -> str:
-    raw = json.dumps([cfg.get("niche_description"), cfg.get("must_relate_to"), kind, text], ensure_ascii=False)
+    raw = json.dumps([cfg.get("niche_description"), cfg.get("must_relate_to"), cfg.get("deny_terms"), kind, text],
+                     ensure_ascii=False)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -223,14 +240,16 @@ def _ask(agent, model: str, prompt: str) -> str:
         return str(AgentBrain._call_llm(ag, [{"role": "user", "content": prompt}], temperature=0.0) or "")
 
 
-def niche_gate(agent, text: str, kind: str = "item", cfg: Dict[str, Any] = None) -> Dict[str, Any]:
-    """{pass, score, reason, deny, cached}. Cổng tắt (enabled=False) → luôn đạt, score None."""
+def niche_gate(agent, text: str, kind: str = "item", cfg: Dict[str, Any] = None,
+               deny_text: str = None) -> Dict[str, Any]:
+    """{pass, score, reason, deny, cached}. Cổng tắt (enabled=False) → luôn đạt, score None.
+    deny_text: phần được soi TỪ CẤM (mặc định = cả `text`); kịch bản truyền tiêu đề + đoạn mở đầu (opening)."""
     if cfg is None:
         cfg, _warn = effective(agent)
     if not cfg.get("enabled", True):
         return {"pass": True, "score": None, "reason": "niche gate is off for this agent", "deny": "", "cached": False}
     text = str(text or "").strip()
-    hit = deny_hit(cfg, text)
+    hit = deny_hit(cfg, text if deny_text is None else deny_text)
     if hit:
         return {"pass": False, "score": 0, "reason": f"contains the blocked term «{hit}»", "deny": hit, "cached": False}
     if not text:
@@ -253,6 +272,7 @@ def niche_gate(agent, text: str, kind: str = "item", cfg: Dict[str, Any] = None)
     prompt = prompt_templates.render(
         "niche_gate", niche=cfg.get("niche_description") or "(not described)",
         must_relate_to=", ".join(cfg.get("must_relate_to") or []) or "(see the niche)",
+        avoid=", ".join(cfg.get("deny_terms") or []) or "(none)",
         language=cfg.get("language") or "any", kind=kind, text=body)
     try:
         reply = _ask(agent, model, prompt)

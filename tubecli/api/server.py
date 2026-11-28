@@ -3568,7 +3568,7 @@ async def create_agent(req: AgentCreateRequest):
     return {"status": "created", "agent": agent.to_dict()}
 
 @app.put("/api/v1/agents/{agent_id}")
-async def update_agent(agent_id: str, req: AgentUpdateRequest):
+async def update_agent(agent_id: str, req: AgentUpdateRequest, request: Request = None):
     from tubecli.core.agent import agent_manager
     from tubecli.core.scheduler import schedule_plan_changed
     current = agent_manager.get(agent_id)
@@ -3580,15 +3580,25 @@ async def update_agent(agent_id: str, req: AgentUpdateRequest):
     if schedule_plan_changed(current, data):
         data["schedule_next_run"] = ""
     was_unverified = bool(getattr(current, "publish_unverified", False))
+    was_scheduled = bool(getattr(current, "schedule_enabled", False))
     agent = agent_manager.update(agent_id, **data)
     if not agent:
         raise HTTPException(404, f"Agent {agent_id} not found")
+    # Ai tắt / bật lịch chạy (28/11/2026, agent quản lý contabo: lịch bị tắt mà không ai biết ai tắt, vì sao).
+    if "schedule_enabled" in data:
+        try:
+            from tubecli.extensions.content_video import autopublish as _APs
+            _APs.note_schedule(agent_id, was_scheduled, bool(getattr(agent, "schedule_enabled", False)),
+                               _actor_of(request), "schedule turned off in the agent settings")
+        except Exception as _sne:
+            print(f"[Agents] could not note the schedule change for {agent_id}: {_sne}")
     # Chủ kênh bỏ tick «Channel not verified» (18/11/2026) ⇒ tự đăng đang tạm dừng vì video dài mở lại NGAY, ghi lại
     # để trang agent hiện «đã mở lại» — trước đây chỉ được gỡ âm thầm ở lượt chạy kế.
     if "publish_unverified" in data:
         try:
             from tubecli.extensions.content_video import autopublish as _AP
-            _AP.on_agent_saved(agent_id, was_unverified, bool(getattr(agent, "publish_unverified", False)))
+            _AP.on_agent_saved(agent_id, was_unverified, bool(getattr(agent, "publish_unverified", False)),
+                               by=_actor_of(request))
         except Exception as _ape:
             print(f"[Agents] could not resume auto-publish for {agent_id}: {_ape}")
     return {"status": "updated", "agent": agent.to_dict()}
@@ -3686,13 +3696,25 @@ class DailyKeywordsUpdateRequest(BaseModel):
     night: List[str] = []
 
 
+def _actor_of(request: Request, body: Optional[Dict[str, Any]] = None) -> str:
+    """Ai đổi: X-TubeCLI-Agent (claude_connector, codex_gpt… — không tự khai được) kèm body.by / body.actor trong ngoặc;
+    không có header thì body.by; không có gì thì «owner» (người dùng dashboard)."""
+    b = body if isinstance(body, dict) else {}
+    hdr = str(request.headers.get("x-tubecli-agent") or "").strip() if request is not None else ""
+    said = str(b.get("by") or b.get("actor") or "").strip()
+    who = (f"{hdr} ({said})" if said and said != hdr else hdr) if hdr else said
+    return (who or "owner")[:60]
+
+
 @app.post("/api/v1/agents/{agent_id}/pause")
-async def pause_agent_endpoint(agent_id: str):
+async def pause_agent_endpoint(agent_id: str, request: Request = None, body: Optional[Dict[str, Any]] = Body(None)):
     """Tạm dừng một agent nghiên cứu: tắt lịch chạy, và lượt thu thập nào còn dở cũng không châm ngòi dựng video.
-    Không đụng task đang chạy. (14/11/2026 — connector cần dừng agent đang dựng trùng mà không mở quyền sửa agent.)"""
+    Không đụng task đang chạy. (14/11/2026 — connector cần dừng agent đang dựng trùng mà không mở quyền sửa agent.)
+    Body tuỳ chọn {reason, by} (28/11/2026): ghi lại ai tạm dừng và vì sao — GET /codex/autopublish/{id} hiện ra."""
     from tubecli.extensions.content_video import autopublish
+    reason = str((body or {}).get("reason") or "").strip() if isinstance(body, dict) else ""
     try:
-        return {"status": "paused", **autopublish.pause_agent(agent_id, by="api")}
+        return {"status": "paused", **autopublish.pause_agent(agent_id, by=_actor_of(request, body), reason=reason)}
     except ValueError:
         raise HTTPException(404, f"Agent {agent_id} not found")
 

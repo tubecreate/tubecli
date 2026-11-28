@@ -255,7 +255,7 @@ async def get_autopublish(agent_id: str):
 
 
 @router.patch("/autopublish/{agent_id}")
-async def patch_autopublish(agent_id: str, req: AutopublishPatch):
+async def patch_autopublish(agent_id: str, req: AutopublishPatch, request: Request = None):
     """Bật / tắt bước Publish của tự đăng cho một agent, và / hoặc đổi trần video mỗi ngày (1–20)."""
     from tubecli.extensions.content_video import autopublish
     agent = _autopublish_agent(agent_id)
@@ -263,9 +263,11 @@ async def patch_autopublish(agent_id: str, req: AutopublishPatch):
         raise HTTPException(400, "Send at least one of: publish (true/false), daily_limit (1-20), channel_unverified "
                                  "(true/false), when (now | slots), slots (\"12:00, 19:00\").")
     publish = bool(getattr(agent, "auto_publish", False)) if req.publish is None else bool(req.publish)
+    by = (str(request.headers.get("x-tubecli-agent") or "").strip() if request is not None else "") or "owner"
+    by = by[:40]
     try:
         return {"status": "updated", **autopublish.set_publish(agent_id, publish, req.daily_limit,
-                                                               req.channel_unverified, req.when, req.slots)}
+                                                               req.channel_unverified, req.when, req.slots, by=by)}
     except ValueError as e:
         raise HTTPException(400, str(e))
 

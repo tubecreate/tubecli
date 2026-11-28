@@ -208,6 +208,15 @@ def bulk_close_unproductive(older_than_days: float = 0, actor: str = "user", dry
 
 
 # ── 4. trùng chủ đề ──────────────────────────────────────────────────────────
+# 28/11/2026 (agent quản lý contabo): so theo ĐỘ GIỐNG tiêu đề bắt nhầm «Protein ab 60: Was im Körper passiert…» với
+# «Ballaststoffe ab 60: Was im Körper passiert» (6/7 chữ vỏ chung, chủ đề khác hẳn). Giờ hai task chỉ trùng khi chung
+# MỘT khoá chủ đề thật:
+#   bank:  cùng chủ đề lấy từ kho từ khoá (meta.bank_topic)
+#   kw:    cùng câu tìm kiếm gốc của lượt thu thập (meta.topic_query)
+#   ref:   cùng câu Kinh Thánh (cùng sách + chương, khoảng câu chồng nhau; một bên chỉ ghi chương thì phải chung ≥ 2 chữ
+#          mang nghĩa — đúng luật niche_memory.same_cluster)
+#   title: tiêu đề GIỐNG HỆT (sau khi bỏ dấu / hoa thường / dấu câu)
+#   said:  chính pipeline đã báo «already made as task #n»
 def _topic_texts(t: Dict[str, Any], ck: Optional[Dict[str, Any]] = None) -> List[str]:
     out = []
     title = str(t.get("title") or "").strip()
@@ -219,17 +228,92 @@ def _topic_texts(t: Dict[str, Any], ck: Optional[Dict[str, Any]] = None) -> List
     return out
 
 
+# Tên sách Kinh Thánh (đã bỏ dấu, chữ thường; en · es · de · pt). niche_memory.scripture_refs nhận MỌI «chữ + số» không nằm
+# trong danh sách chữ loại trừ — «Protein ab 60» thành sách «ab» chương 60 — nên ở đây chỉ giữ tham chiếu có tên sách thật.
+BIBLE_BOOKS = frozenset("""
+genesis exodus leviticus numbers deuteronomy joshua judges ruth samuel kings chronicles ezra nehemiah esther job psalm
+psalms proverbs ecclesiastes song songs isaiah jeremiah lamentations ezekiel daniel hosea joel amos obadiah jonah micah
+nahum habakkuk zephaniah haggai zechariah malachi matthew mark luke john acts romans corinthians galatians ephesians
+philippians colossians thessalonians timothy titus philemon hebrews james peter jude revelation revelations
+exodo levitico numeros deuteronomio josue jueces rut reyes cronicas esdras nehemias ester salmo salmos proverbios
+eclesiastes cantares cantar isaias jeremias lamentaciones ezequiel oseas abdias jonas miqueas habacuc sofonias hageo
+zacarias malaquias mateo marcos lucas juan hechos romanos corintios galatas efesios filipenses colosenses tesalonicenses
+timoteo tito filemon hebreos santiago pedro judas apocalipsis
+mose matthaus markus lukas johannes apostelgeschichte romer korinther galater epheser philipper kolosser thessalonicher
+timotheus hebraer jakobus petrus offenbarung psalmen spruche sprueche jesaja jeremia hesekiel prediger hiob
+mateus joao atos apocalipse
+""".split())
+
+
+def _bible_refs(text: str) -> List[tuple]:
+    from . import niche_memory as NM
+
+    return [r for r in NM.scripture_refs(text) if r[0].split()[-1] in BIBLE_BOOKS]
+
+
+def topic_keys(t: Dict[str, Any], ck: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """{keys: {"bank:…", "kw:…", "title:…"}, refs: [(text, [(sách, chương, câu đầu, câu cuối)])]} của một task."""
+    from . import niche_memory as NM
+
+    meta = t.get("meta") if isinstance(t.get("meta"), dict) else {}
+    keys = set()
+    bank = NM.topic_key(str(meta.get("bank_topic") or ""))
+    if bank:
+        keys.add("bank:" + bank)
+    kw = NM.topic_key(str(meta.get("topic_query") or ""))
+    if kw:
+        keys.add("kw:" + kw)
+    texts = _topic_texts(t, ck)
+    for x in texts:
+        f = _fold(x)
+        if f:
+            keys.add("title:" + f)
+    refs = [(x, _bible_refs(x)) for x in texts + [str(meta.get("topic_query") or ""),
+                                                  str(meta.get("bank_topic") or "")] if x]
+    return {"keys": keys, "refs": [r for r in refs if r[1]]}
+
+
+def _same_ref(a: List[tuple], b: List[tuple]) -> bool:
+    """Cùng câu Kinh Thánh? a, b = [(text, refs)]."""
+    from . import niche_memory as NM
+
+    for ta, ra in a:
+        for tb, rb in b:
+            for x in ra:
+                for y in rb:
+                    if x[0] != y[0] or x[1] != y[1]:
+                        continue
+                    if x[2] is not None and y[2] is not None:
+                        if x[2] <= y[3] and y[2] <= x[3]:
+                            return True
+                    elif len(NM._content_words(ta) & NM._content_words(tb)) >= 2:
+                        return True
+    return False
+
+
+def _match_why(me: Dict[str, Any], other: Dict[str, Any]) -> str:
+    """Vì sao hai task trùng ("" = không trùng)."""
+    if other["task"].get("seq") is not None and other["task"].get("seq") == me["said"]:
+        return f"the run itself said it was already made as task #{me['said']}"
+    common = me["keys"]["keys"] & other["keys"]["keys"]
+    for prefix, label in (("bank:", "the same topic from the keyword bank"), ("kw:", "the same search keyword"),
+                          ("title:", "the same title")):
+        if any(k.startswith(prefix) for k in common):
+            return label
+    if _same_ref(me["keys"]["refs"], other["keys"]["refs"]):
+        return "the same Bible passage"
+    return ""
+
+
 def _rank(info: Dict[str, Any]) -> int:
     """Càng lớn càng nên GIỮ: đã đăng > đã có video > còn lại."""
     return 2 if info["published"] else (1 if info["video"] else 0)
 
 
 def scan_duplicates(within_days: float = 60) -> List[Dict[str, Any]]:
-    """[{id, seq, title, duplicate_of, original_title, has_video, reason}] — task video đang REVIEW trùng chủ đề với một
-    task khác (review / done) của CÙNG agent mà nên giữ hơn (đã đăng > có video > làm trước). Bản đã đăng không bao giờ
-    bị coi là bản thừa."""
-    from . import niche_memory as NM
-
+    """[{id, seq, title, duplicate_of, original_title, has_video, published, reason}] — task video đang REVIEW trùng chủ
+    đề (khoá ở trên) với một task khác (review / done) của CÙNG agent mà nên giữ hơn (đã đăng > có video > làm trước).
+    Bản đã đăng chỉ là bản trùng của một bản đã đăng TRƯỚC nó — và không bao giờ bị đóng (chỉ gắn nhãn)."""
     cm = _cm()
     pool = [dict(t) for t in (cm.list_tasks(status="review", limit=0) or [])
             + (cm.list_tasks(status="done", limit=0) or [])
@@ -238,45 +322,51 @@ def scan_duplicates(within_days: float = 60) -> List[Dict[str, Any]]:
     for t in pool:
         tid = str(t.get("id") or "")
         ck = cm.checkpoint_of(tid)
-        info[tid] = {"task": t, "texts": _topic_texts(t, ck), "published": bool(cm.published_video(tid)),
-                     "video": has_video(t, ck), "agent": str(t.get("assignee_id") or "")}
+        info[tid] = {"task": t, "keys": topic_keys(t, ck), "published": bool(cm.published_video(tid)),
+                     "video": has_video(t, ck), "agent": str(t.get("assignee_id") or ""),
+                     "said": duplicate_of(str(t.get("result") or ""))}
     out: List[Dict[str, Any]] = []
     for tid, me in info.items():
         t = me["task"]
-        if t.get("status") != "review" or me["published"] or not me["texts"]:
+        if t.get("status") != "review" or not (me["keys"]["keys"] or me["keys"]["refs"] or me["said"]):
             continue
-        best = None
+        mine = (_rank(me), -int(t.get("seq") or 0))
+        best, best_why = None, ""
         for oid, other in info.items():
-            if oid == tid or other["agent"] != me["agent"] or not other["texts"]:
+            if oid == tid or other["agent"] != me["agent"]:
                 continue
-            if not any(NM.same_cluster(a, b) for a in me["texts"] for b in other["texts"]):
+            theirs = (_rank(other), -int(other["task"].get("seq") or 0))
+            if theirs <= mine or (best is not None and theirs <= (_rank(best), -int(best["task"].get("seq") or 0))):
                 continue
-            better = (_rank(other), -int(other["task"].get("seq") or 0)) > (_rank(me), -int(t.get("seq") or 0))
-            if better and (best is None or (_rank(other), -int(other["task"].get("seq") or 0))
-                           > (_rank(best), -int(best["task"].get("seq") or 0))):
-                best = other
+            why = _match_why(me, other)
+            if why:
+                best, best_why = other, why
         if best is None:
             continue
         o = best["task"]
         out.append({"id": tid, "seq": t.get("seq"), "title": t.get("title", ""), "duplicate_of": o.get("seq"),
                     "original_title": o.get("title", ""), "original_status": "published" if best["published"]
-                    else o.get("status"), "has_video": me["video"],
-                    "reason": f"same topic as task #{o.get('seq')} «{str(o.get('title') or '')[:80]}»"})
+                    else o.get("status"), "has_video": me["video"], "published": me["published"],
+                    "reason": f"{best_why} as task #{o.get('seq')} «{str(o.get('title') or '')[:80]}»"})
     return sorted(out, key=lambda h: int(h.get("seq") or 0))
 
 
 def bulk_close_duplicates(actor: str = "user", dry_run: bool = False, include_rendered: bool = False,
                           label_only: bool = False, within_days: float = 60) -> Dict[str, Any]:
     """Gắn nhãn «DUPLICATE_OF #n» cho mọi bản trùng đang review rồi đóng chúng. Mặc định KHÔNG đóng bản trùng đã có
-    file video (chỉ gắn nhãn) — include_rendered=true mới đóng cả chúng. dry_run ⇒ chỉ liệt kê, không gắn nhãn."""
+    file video (chỉ gắn nhãn) — include_rendered=true mới đóng cả chúng. Bản ĐÃ ĐĂNG không bao giờ bị đóng (chỉ gắn
+    nhãn). dry_run ⇒ chỉ liệt kê, không gắn nhãn."""
     cm, M = _cm(), _M()
     hits = scan_duplicates(within_days)
     if dry_run:
-        return {"dry_run": True, "matched": len(hits), "closed": 0, "labelled": 0, "tasks": hits}
+        return {"dry_run": True, "matched": len(hits), "closed": 0, "labelled": 0, "tasks": hits,
+                "would_close": [h["seq"] for h in hits if not label_only and not h["published"]
+                                and (include_rendered or not h["has_video"])]}
     for h in hits:
         cm.set_labels(h["id"], add=[f"{M.LABEL_DUPLICATE} #{h['duplicate_of']}"], remove_prefix=M.LABEL_DUPLICATE)
         cm.set_meta(h["id"], {"duplicate_of": h["duplicate_of"]})
-    closable = [] if label_only else [h for h in hits if include_rendered or not h["has_video"]]
+    closable = [] if label_only else [h for h in hits if not h["published"]
+                                      and (include_rendered or not h["has_video"])]
     closed = cm.close_tasks(closable, actor, "Closed as a duplicate")
     kept = [h for h in hits if h not in closed]
     return {"dry_run": False, "matched": len(hits), "labelled": len(hits), "closed": len(closed),

@@ -185,6 +185,11 @@ def get_mark(agent_id: str) -> Dict[str, Any]:
         "agent_paused": dict(row.get("agent_paused") or {}) if isinstance(row.get("agent_paused"), dict) else {},
         # Lần tự dừng vì video dài được gỡ gần nhất (18/11/2026): {at, by, reason, seconds, paused_at} — trang agent hiện.
         "resumed": dict(row.get("resumed") or {}) if isinstance(row.get("resumed"), dict) else {},
+        # Lịch chạy bị TẮT (schedule_enabled=false) — ai, lúc nào, vì sao (28/11/2026). {} khi lịch đang bật.
+        "schedule_off": dict(row.get("schedule_off") or {}) if isinstance(row.get("schedule_off"), dict) else {},
+        # Chủ kênh BỎ tick «Channel not verified» — {at, by}: từ đó pipeline không tự bật lại cờ sau một lần tải hỏng.
+        "unverified_cleared": (dict(row.get("unverified_cleared") or {})
+                               if isinstance(row.get("unverified_cleared"), dict) else {}),
     }
 
 
@@ -317,6 +322,7 @@ def resume_paused(agent_id: str, reason: str, by: str = "") -> bool:
 def on_agent_saved(agent_id: str, was_unverified: bool, now_unverified: bool, by: str = "owner") -> bool:
     """Chủ kênh bỏ tick «Channel not verified» (PUT /agents/{id}, trang agent trên cloud) ⇒ mở lại tự đăng đang tạm
     dừng vì video dài NGAY (trước đây chỉ được gỡ ở lượt chạy kế, và trang agent không nói gì)."""
+    note_unverified(str(agent_id), was_unverified, now_unverified, by)
     if was_unverified and not now_unverified:
         return resume_paused(agent_id, "channel verified («Channel not verified» unticked)", by)
     return False
@@ -830,6 +836,11 @@ def status(agent) -> Dict[str, Any]:
         "channel": str(getattr(agent, "publish_channel_name", "") or ""),
         "channel_unverified": bool(getattr(agent, "publish_unverified", False)),
         "agent_paused": bool(mark.get("agent_paused")),
+        "schedule_enabled": bool(getattr(agent, "schedule_enabled", False)),
+        # Ai tắt lịch / tạm dừng agent, lúc nào, vì sao (28/11/2026) — {} khi lịch đang bật.
+        "paused_by": _off_view(mark),
+        # Chủ kênh đã bỏ tick «Channel not verified» lúc nào — cờ không tự bật lại sau đó.
+        "channel_unverified_cleared": _cleared_view(mark.get("unverified_cleared") or {}),
         "paused_for_length": bool(paused),
         "paused_detail": ("the last video was %s long and the channel is not verified (YouTube takes at most 15 min)"
                           % _mmss(paused.get("seconds"))) if paused else "",
@@ -862,6 +873,48 @@ def _resumed_view(r: Dict[str, Any]) -> Dict[str, Any]:
             "paused_at": _iso(r.get("paused_at")), "seconds": int(r.get("seconds") or 0)}
 
 
+def _off_view(mark: Dict[str, Any]) -> Dict[str, Any]:
+    """{at, by, reason, via}: lần tắt lịch / tạm dừng agent còn hiệu lực. Tạm dừng (pause_agent) thắng ghi chú tắt lịch."""
+    held = mark.get("agent_paused") or {}
+    off = held or (mark.get("schedule_off") or {})
+    if not off:
+        return {}
+    return {"at": _iso(off.get("at")), "by": str(off.get("by") or ""), "reason": str(off.get("reason") or ""),
+            "via": "pause" if held else str(off.get("via") or "schedule")}
+
+
+def _cleared_view(c: Dict[str, Any]) -> Dict[str, Any]:
+    return {"at": _iso(c.get("at")), "by": str(c.get("by") or "")} if c else {}
+
+
+def note_schedule(agent_id: str, was_on: bool, now_on: bool, by: str = "", reason: str = "", via: str = "schedule"):
+    """Lịch chạy bật → tắt: ghi {at, by, reason, via}; tắt → bật: xoá ghi chú. Không bao giờ ném."""
+    try:
+        if was_on and not now_on:
+            save_mark(str(agent_id), schedule_off={"at": time.time(), "by": str(by or "")[:40],
+                                                   "reason": str(reason or "")[:300], "via": str(via or "")[:20]})
+        elif now_on and not was_on:
+            save_mark(str(agent_id), schedule_off={})
+    except Exception as e:      # noqa: BLE001
+        logger.warning("[AutoPublish] could not note the schedule change of %s (%s)", agent_id, e)
+
+
+def note_unverified(agent_id: str, was: bool, now: bool, by: str = "") -> None:
+    """Chủ kênh bỏ tick «Channel not verified» ⇒ nhớ lại (pipeline thôi tự bật cờ). Tự tick lại ⇒ quên. Không ném."""
+    try:
+        if was and not now:
+            save_mark(str(agent_id), unverified_cleared={"at": time.time(), "by": str(by or "")[:40]})
+        elif now and not was:
+            save_mark(str(agent_id), unverified_cleared={})
+    except Exception as e:      # noqa: BLE001
+        logger.warning("[AutoPublish] could not note the verified flag of %s (%s)", agent_id, e)
+
+
+def unverified_cleared(agent_id: str) -> Dict[str, Any]:
+    """{at, by} khi chủ kênh đã bỏ tick «Channel not verified» (và chưa tick lại), {} khi không."""
+    return dict(get_mark(str(agent_id or "")).get("unverified_cleared") or {})
+
+
 def _when_choices():
     from tubecli.core.agent import PUBLISH_WHEN_CHOICES
     return PUBLISH_WHEN_CHOICES
@@ -870,8 +923,12 @@ def _when_choices():
 def _will_publish(agent, mark: Dict[str, Any], paused: bool) -> Dict[str, Any]:
     """{will_publish, why_not}: lượt tự động KẾ TIẾP của agent này có đăng lên kênh không — cùng luật với trigger."""
     why = ""
+    off = _off_view(mark)
+    who = (" by %s" % off["by"] if off.get("by") else "") + (" — %s" % off["reason"] if off.get("reason") else "")
     if mark.get("agent_paused"):
-        why = "the agent is paused (POST /api/v1/agents/{id}/resume)"
+        why = "the agent is paused%s (POST /api/v1/agents/{id}/resume)" % who
+    elif not bool(getattr(agent, "schedule_enabled", False)) and off:
+        why = "the agent's schedule is off%s — no collection runs, so no automatic videos" % who
     elif not bool(getattr(agent, "auto_publish", False)):
         why = "auto-publish is off for this agent"
     elif str(getattr(agent, "publish_method", "script") or "script") == "api" and not (
@@ -887,7 +944,7 @@ def _will_publish(agent, mark: Dict[str, Any], paused: bool) -> Dict[str, Any]:
 
 
 def set_publish(agent_id: str, publish: bool, daily_limit=None, channel_unverified=None, when=None,
-                slots=None) -> Dict[str, Any]:
+                slots=None, by: str = "api") -> Dict[str, Any]:
     """Bật / tắt bước Publish của tự đăng cho MỘT agent (+ trần mỗi ngày). Bật lại thì gỡ luôn lần tự dừng vì video dài
     (người bật là người chịu trách nhiệm kênh). Ném ValueError khi agent không có hay trần sai."""
     from tubecli.core.agent import agent_manager
@@ -924,6 +981,8 @@ def set_publish(agent_id: str, publish: bool, daily_limit=None, channel_unverifi
         raise ValueError("when = slots needs at least one time in slots, for example \"12:00, 19:00\"")
     was_unverified = bool(getattr(agent, "publish_unverified", False))
     agent = agent_manager.update(str(agent_id), **fields)
+    if channel_unverified is not None:
+        note_unverified(str(agent_id), was_unverified, bool(channel_unverified), by)
     if channel_unverified is False and was_unverified:
         resume_paused(str(agent_id), "channel verified («Channel not verified» unticked)", "api")
     elif publish or channel_unverified is False:
@@ -931,7 +990,7 @@ def set_publish(agent_id: str, publish: bool, daily_limit=None, channel_unverifi
     return status(agent)
 
 
-def pause_agent(agent_id: str, by: str = "") -> Dict[str, Any]:
+def pause_agent(agent_id: str, by: str = "", reason: str = "") -> Dict[str, Any]:
     """Tạm dừng một agent nghiên cứu: tắt lịch chạy và không cho lượt nào châm ngòi dựng video."""
     from tubecli.core.agent import agent_manager
 
@@ -940,9 +999,12 @@ def pause_agent(agent_id: str, by: str = "") -> Dict[str, Any]:
         raise ValueError("agent not found")
     was = bool(getattr(agent, "schedule_enabled", False))
     if not (get_mark(str(agent_id)).get("agent_paused") or {}):
-        save_mark(str(agent_id), agent_paused={"at": time.time(), "by": str(by or "")[:40], "schedule_was": was})
+        save_mark(str(agent_id), agent_paused={"at": time.time(), "by": str(by or "")[:40],
+                                               "reason": str(reason or "")[:300], "schedule_was": was})
     agent_manager.update(str(agent_id), schedule_enabled=False)
-    return {"agent_id": str(agent_id), "paused": True, "schedule_enabled": False}
+    note_schedule(str(agent_id), was, False, by, reason or "agent paused", via="pause")
+    return {"agent_id": str(agent_id), "paused": True, "schedule_enabled": False,
+            "paused_by": _off_view(get_mark(str(agent_id)))}
 
 
 def resume_agent(agent_id: str) -> Dict[str, Any]:
@@ -956,6 +1018,8 @@ def resume_agent(agent_id: str) -> Dict[str, Any]:
     turn_on = bool(held.get("schedule_was", True)) if held else bool(getattr(agent, "schedule_enabled", False))
     save_mark(str(agent_id), agent_paused={})
     agent_manager.update(str(agent_id), schedule_enabled=turn_on)
+    if turn_on:
+        save_mark(str(agent_id), schedule_off={})
     return {"agent_id": str(agent_id), "paused": False, "schedule_enabled": turn_on}
 
 def count_published(agent_id: str, video_url: str = "", task_id: str = "") -> str:
