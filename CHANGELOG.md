@@ -2,6 +2,26 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.252 — 2026-11-29
+
+### Task Board: duplicates are found by topic, not by look-alike titles
+- Closing duplicate video tasks now treats two tasks as the same topic only when they share the keyword-bank topic, the
+  original search keyword, the same Bible passage, an identical title, or the run itself said it was already made.
+  Titles that only look alike ("Protein ab 60: …" and "Ballaststoffe ab 60: …") are no longer copies, and "ab 60" is no
+  longer read as a Bible reference.
+- A copy that is already published is only labelled `DUPLICATE_OF #n`, never closed. A dry run lists what would close.
+
+### Niche check: blocked terms
+- A blocked term stops a script only when it appears, as a whole word and in any case, in the title or the opening. The
+  rest of the script is scored by the niche model, which is now told the topics the channel avoids and judges by meaning
+  — a market in a Bible story no longer blocks the video.
+
+### Agents: who paused them, and the "Channel not verified" box
+- Pausing an agent takes a reason, and turning its schedule off records who did it and why. The auto-publish status of
+  the agent shows who paused it, when and why, and why its next video will not be published.
+- Once the channel owner unticks "Channel not verified", a failed upload of a long video no longer ticks it again; the
+  task only warns.
+
 ## 2026.08.09.251 — 2026-11-28
 
 ### Task Board: the review column only holds work worth reviewing
