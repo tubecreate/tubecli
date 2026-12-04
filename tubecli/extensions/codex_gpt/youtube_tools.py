@@ -3,10 +3,16 @@
 Đi qua extension Chợ Video Manager (vid_mn) bằng asgi_call, như tubecli_api. Khác tubecli_api ở ba chỗ:
 
   * Chọn theo KÊNH rồi khoá ĐÚNG token của kênh đó (token_id). Video Manager chỉ nhận `email` thì khi token của email ấy
-    hỏng nó lùi sang token tài khoản KHÁC — sửa nhầm kênh. Email / token_id không bao giờ trả ra cho AI
+    hỏng nó lùi sang token tài khoản KHÁC — sửa nhầm kênh. token_id không bao giờ trả ra cho AI
     (/video_manager/accounts vẫn bị khoá SECRET_SEGMENTS).
+  * EMAIL của tài khoản giữ kênh THÌ CÓ trả (4/12/2026, chủ máy: «cho phép list ra kênh và email của kênh»): cần nó để
+    đăng video đúng kênh qua POST /api/v1/video_manager/upload, và để chủ biết kênh nào nằm ở tài khoản nào.
   * Hẹn giờ cả lô: kiểm HẾT giờ trước, sai một dòng là không đặt dòng nào; chạy thì báo từng video.
   * Đối chiếu giờ YouTube trả về. Bản Video Manager cũ bỏ qua publish_at — báo cập nhật, không báo «đã hẹn».
+
+youtube_accounts (4/12/2026, user: «nhiều kênh mà sao chỉ có 2 kênh đó?»): youtube_channels chỉ trả kênh ĐỌC ĐƯỢC và
+mười dòng lỗi 401 không nói tài khoản nào. Công cụ này liệt kê TỪNG tài khoản Google có quyền YouTube — đọc được (kèm
+kênh) / cần cấp quyền lại / lỗi khác — kèm email, không bao giờ trả token_id.
 """
 from __future__ import annotations
 
@@ -27,6 +33,12 @@ CACHE_S = 600
 STATUSES = ("all", "scheduled", "private", "unlisted", "public")
 PRIVACIES = ("private", "unlisted", "public")
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+USABLE = ("active", "expired")             # expired = còn refresh_token, Auth Manager tự làm mới
+FIX_HINT = ("To fix an account: the owner opens this TubeCLI's dashboard › Auth Manager (/auth-manager), finds it under "
+            "Google and authorizes it again with the YouTube scopes. If an error says a file is used by another process "
+            "or access is denied, update TubeCLI (older versions lost refreshed tokens when many were refreshed at "
+            "once) or restart it.")
 
 _cache: Dict[str, Any] = {"at": 0.0, "rows": []}
 
@@ -36,12 +48,38 @@ def _T():
     return T
 
 
-def tokens() -> List[Dict[str, Any]]:
-    """Token Google có quyền YouTube trong Auth Manager (tách ra để test thay bằng đồ giả)."""
+def google_tokens() -> List[Dict[str, Any]]:
+    """Mọi token Google trong Auth Manager (tách ra để test thay bằng đồ giả)."""
     from tubecli.extensions.auth_manager.extension import auth_manager
-    return [t for t in auth_manager.list_tokens(provider="google")
-            if t.get("token_id") and t.get("status") in ("active", "expired")
-            and any("youtube" in str(s) for s in (t.get("scopes") or []))]
+    return auth_manager.list_tokens(provider="google")
+
+
+def all_tokens() -> List[Dict[str, Any]]:
+    """MỌI token Google có quyền YouTube, kể cả đã mất quyền."""
+    return [t for t in google_tokens()
+            if t.get("token_id") and any("youtube" in str(s) for s in (t.get("scopes") or []))]
+
+
+def tokens() -> List[Dict[str, Any]]:
+    """Token Google có quyền YouTube còn dùng được (tách ra để test thay bằng đồ giả)."""
+    return [t for t in all_tokens() if t.get("status") in USABLE]
+
+
+def mask_email(email: Any) -> str:
+    """ri*******01@gmail.com — đủ để chủ nhận ra tài khoản, không đủ để đọc lại địa chỉ."""
+    email = str(email or "").strip()
+    if "@" not in email:
+        return ""
+    local, domain = email.rsplit("@", 1)
+    if len(local) >= 6:
+        local = local[:2] + "*" * (len(local) - 4) + local[-2:]
+    else:
+        local = local[:1] + "***"
+    return f"{local}@{domain}"
+
+
+def _mask_text(text: str) -> str:
+    return EMAIL_RE.sub(lambda m: mask_email(m.group(0)), text)
 
 
 async def _api(ctx, method: str, path: str, query: Dict[str, Any], body: Any = None) -> Tuple[int, Dict[str, Any]]:
@@ -61,7 +99,7 @@ async def _api(ctx, method: str, path: str, query: Dict[str, Any], body: Any = N
 def _error(status: int, out: Dict[str, Any]) -> str:
     detail = out.get("detail")
     detail = detail if isinstance(detail, str) else json.dumps(detail or out, ensure_ascii=False)
-    return f"HTTP {status}: {re.sub(r'ya29[.][A-Za-z0-9._-]+', '***', detail)[:400]}"
+    return f"HTTP {status}: {_mask_text(re.sub(r'ya29[.][A-Za-z0-9._-]+', '***', detail))[:400]}"
 
 
 def _need_extension() -> str:
@@ -83,14 +121,8 @@ async def channels(ctx, fresh: bool = False) -> List[Dict[str, Any]]:
     if not toks:
         raise T.ToolError("No YouTube account is authorized on this server. The owner adds one in Auth Manager › Google › "
                           "YouTube.")
-    sem = asyncio.Semaphore(PARALLEL)
-
-    async def one(t):
-        async with sem:
-            return t, await _api(ctx, "GET", "/channels", {"provider": "youtube", "token_id": t["token_id"]})
-
     rows, errors, seen = [], [], set()
-    for t, (status, out) in await asyncio.gather(*[one(t) for t in toks]):
+    for t, (status, out) in await _read_channels(ctx, toks):
         if status == 404:
             raise T.ToolError(_need_extension())
         if status != 200:
@@ -101,12 +133,24 @@ async def channels(ctx, fresh: bool = False) -> List[Dict[str, Any]]:
                 seen.add(c["id"])
                 rows.append({"id": c["id"], "title": c.get("title") or "", "videos": c.get("video_count"),
                              "subscribers": c.get("subscribers"), "token_id": t["token_id"],
+                             "email": str(t.get("authorized_email") or ""),
                              "uploads": (c.get("extra") or {}).get("uploads_playlist") or ""})
     if not rows:
         raise T.ToolError("No YouTube channel could be read. " + ("; ".join(errors[:3]) or "The accounts have no channel."))
     _cache.update(at=time.time(), rows=rows)
     ctx["yt_errors"] = errors
     return rows
+
+
+async def _read_channels(ctx, toks) -> List[Tuple[Dict[str, Any], Tuple[int, Dict[str, Any]]]]:
+    """GET /channels cho từng token, tối đa PARALLEL lượt cùng lúc → [(token, (status, body))]."""
+    sem = asyncio.Semaphore(PARALLEL)
+
+    async def one(t):
+        async with sem:
+            return t, await _api(ctx, "GET", "/channels", {"provider": "youtube", "token_id": t["token_id"]})
+
+    return await asyncio.gather(*[one(t) for t in toks])
 
 
 async def pick_channel(args, ctx) -> Dict[str, Any]:
@@ -188,9 +232,56 @@ def schedule_summary(args) -> str:
 async def t_channels(args, ctx):
     T = _T()
     rows = await channels(ctx, fresh=True)
-    out = [{"channel_id": r["id"], "title": r["title"], "videos": r["videos"], "subscribers": r["subscribers"]} for r in rows]
-    note = "".join(f"\nOne account could not be read: {e}" for e in ctx.get("yt_errors") or [])
+    out = [{"channel_id": r["id"], "title": r["title"], "email": r.get("email") or "", "videos": r["videos"],
+            "subscribers": r["subscribers"]} for r in rows]
+    errors = ctx.get("yt_errors") or []
+    codes: Dict[str, int] = {}
+    for e in errors:
+        code = e.split(":", 1)[0]
+        codes[code] = codes.get(code, 0) + 1
+    why = ", ".join(f"{c} ×{n}" for c, n in sorted(codes.items()))
+    note = (f"\n{len(errors)} authorized Google account(s) could not be read ({why}), so their channels are missing "
+            "here. youtube_accounts shows which accounts and why." if errors else "")
     return T.text_result(f"{len(out)} YouTube channel(s). Pass the id or exact title as `channel`.\n" + T._dump(out) + note)
+
+
+def _reauth(status: int, out: Dict[str, Any]) -> bool:
+    text = json.dumps(out, ensure_ascii=False).lower()
+    return status == 401 or any(k in text for k in ("re-authorize", "cap quyen", "cấp quyền", "invalid_grant",
+                                                     "refresh_token", "authentication failed"))
+
+
+async def t_accounts(args, ctx):
+    T = _T()
+    toks = await asyncio.to_thread(all_tokens)
+    if not toks:
+        raise T.ToolError("No Google account with YouTube access is authorized on this server. The owner adds one in "
+                          "Auth Manager › Google › YouTube.")
+    answers = {t["token_id"]: res for t, res in await _read_channels(ctx, [t for t in toks if t.get("status") in USABLE])}
+    rows, count = [], {"ok": 0, "needs_reauthorize": 0, "error": 0}
+    for t in toks:
+        row: Dict[str, Any] = {"email": str(t.get("authorized_email") or "") or "(email unknown)",
+                               "app": str(t.get("credential_name") or "")[:60],
+                               "authorized_on": str(t.get("authorized_at") or "")[:10]}
+        if t["token_id"] not in answers:
+            row.update(state="needs_reauthorize", reason="Google gave no refresh token, so the access cannot be renewed")
+        else:
+            status, out = answers[t["token_id"]]
+            if status == 404 and out.get("detail") == "Not Found":
+                raise T.ToolError(_need_extension())
+            if status == 200:
+                row.update(state="ok", channels=[{"channel_id": c.get("id"), "title": c.get("title") or "",
+                                                  "videos": c.get("video_count")}
+                                                 for c in out.get("channels") or [] if c.get("id")])
+            else:
+                row.update(state="needs_reauthorize" if _reauth(status, out) else "error", reason=_error(status, out))
+        count[row["state"]] += 1
+        rows.append(row)
+    rows.sort(key=lambda r: (r["state"] == "ok", r["email"]))
+    head = (f"{len(toks)} Google account(s) with YouTube access on this server: {count['ok']} readable, "
+            f"{count['needs_reauthorize']} need re-authorizing, {count['error']} other error(s).")
+    hint = f"\n{FIX_HINT}" if count["ok"] < len(toks) else ""
+    return T.text_result(head + "\n" + "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + hint)
 
 
 def _status_of(v: Dict[str, Any]) -> str:
@@ -333,8 +424,13 @@ def build(Tool) -> list:
     VID = {**S, "description": "YouTube video id or link"}
     return [
         Tool("youtube_channels", "YouTube channels this server can manage through its authorized Google accounts (Auth "
-             "Manager + Video Manager): channel id, title, number of videos. Call it first; the other youtube_* tools "
-             "take the channel.", {}, [], t_channels),
+             "Manager + Video Manager): channel id, title, the email of the Google account that holds it, number of "
+             "videos. Call it first; the other youtube_* tools take the channel. To upload to a channel pass that "
+             "email to Video Manager (POST /api/v1/video_manager/upload) together with channel_id.", {}, [], t_channels),
+        Tool("youtube_accounts", "Every Google account authorized for YouTube on this server and whether it works: "
+             "readable (with its channels), needs re-authorizing in Auth Manager, or another error. Use it when "
+             "youtube_channels reports accounts it could not read, or a channel the user expects is missing.",
+             {}, [], t_accounts),
         Tool("youtube_videos", "Videos of one channel, newest first: id, title, status (scheduled, private, unlisted, "
              "public…), scheduled time (UTC), upload time, views.",
              {"channel": CH, "status": {"type": "string", "enum": list(STATUSES), "description": "default all; scheduled = "

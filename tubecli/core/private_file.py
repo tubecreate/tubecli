@@ -19,13 +19,22 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import time
 from pathlib import Path
+
+# Windows (4/12/2026, tuan4): os.replace báo WinError 5 / 32 khi đích đang được mở ở chỗ khác (một luồng đang đọc,
+# phần mềm diệt virus / Windows Search quét tệp vừa ghi). Lỗi chỉ kéo dài vài chục ms — thử lại thay vì làm hỏng
+# lượt lưu (Auth Manager mất token vừa làm mới). Trên Linux os.replace không gặp lỗi này nên vòng thử không chạy.
+REPLACE_TRIES = 8
+REPLACE_WAIT_S = 0.05
 
 
 def write_json_private(path, payload, *, indent: int = 2, ensure_ascii: bool = False) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    # Tên tạm RIÊNG cho mỗi lượt ghi: hai luồng / hai tiến trình ghi cùng lúc không còn ghi đè hay xoá tệp tạm của nhau.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
@@ -38,8 +47,23 @@ def write_json_private(path, payload, *, indent: int = 2, ensure_ascii: bool = F
         except OSError:
             pass
         raise
-    os.replace(str(tmp), str(path))
+    _replace(tmp, path)
     try:
         os.chmod(str(path), 0o600)
     except OSError:
         pass  # Windows: ACLs, not mode bits — see module docstring
+
+
+def _replace(tmp: Path, path: Path) -> None:
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(str(tmp), str(path))
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                try:
+                    os.unlink(str(tmp))
+                except OSError:
+                    pass
+                raise
+            time.sleep(REPLACE_WAIT_S * (attempt + 1))

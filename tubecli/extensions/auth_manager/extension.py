@@ -258,6 +258,12 @@ PROVIDERS = {
 # Maps state_token -> {credential_id, scopes, browser_profile, created_at}
 _pending_oauth: Dict[str, dict] = {}
 _pending_lock = threading.Lock()
+# Khoá tệp auth_manager.json (4/12/2026). youtube_channels hỏi mọi token song song; mỗi token hết hạn tự làm mới rồi ghi
+# tệp. Trước đây: (1) hai luồng cùng ghi «auth_manager.json.tmp» → WinError 32/5 trên Windows, token vừa làm mới
+# không được lưu; (2) luồng A _load() thay self._data giữa lúc luồng B đang sửa token cũ → B lưu bản cũ, token mới của
+# A mất ⇒ tài khoản rơi về 401 «cấp quyền lại» dù refresh_token vẫn còn tốt. Giờ đọc / ghi tệp và mọi bước
+# đọc-sửa-ghi của refresh_token đi qua MỘT khoá (RLock: _load gọi _save khi tự chuyển đổi định dạng cũ).
+_file_lock = threading.RLock()
 # Route /oauth/callback được miễn đăng nhập (server.py _AUTH_EXEMPT_EXACT) để trình duyệt quay về từ Google
 # không bị hỏi mật khẩu phiên. Nên state là toàn bộ hàng rào: dùng một lần (pop) và chỉ sống 15 phút — đủ cho
 # một lượt đăng nhập Google kể cả phải mở hồ sơ browser khác, và không để state nằm mãi trong RAM.
@@ -318,6 +324,10 @@ class AuthManager:
 
     def _load(self):
         """Load credentials from disk and auto-migrate legacy tokens."""
+        with _file_lock:
+            self._load_unlocked()
+
+    def _load_unlocked(self):
         if not os.path.exists(self.data_file):
             self._save()
         with open(self.data_file, "r", encoding="utf-8") as f:
@@ -351,7 +361,8 @@ class AuthManager:
         # (core/private_file.py). Tokens never go to logs; revoke them at the provider
         # (Google/Facebook/TikTok account security page) if this file is ever exposed.
         from tubecli.core.private_file import write_json_private
-        write_json_private(self.data_file, self._data)
+        with _file_lock:
+            write_json_private(self.data_file, self._data)
 
     # ── Credentials CRUD ─────────────────────────────────────
 
@@ -1036,19 +1047,22 @@ class AuthManager:
         return self._data["tokens"].get(token_id)
 
     def refresh_token(self, identifier: str) -> dict:
-        """Refresh an expired token."""
-        self._load()
-        token_id = self._resolve_token_id(identifier)
-        if not token_id:
-            return {"status": "error", "message": f"No token found for '{identifier}'."}
+        """Refresh an expired token.
 
-        token = self._data["tokens"].get(token_id)
+        Gọi Google NGOÀI khoá (mỗi lượt tới 30 s — không bắt các token khác chờ), rồi đọc lại tệp và ghi token mới
+        TRONG khoá, nên các lượt làm mới song song không đè mất của nhau."""
+        with _file_lock:
+            self._load_unlocked()
+            token_id = self._resolve_token_id(identifier)
+            if not token_id:
+                return {"status": "error", "message": f"No token found for '{identifier}'."}
+            token = dict(self._data["tokens"].get(token_id) or {})
+            cred_id = token.get("credential_id")
+            cred = dict(self._data["credentials"].get(cred_id, {}))
         refresh = token.get("refresh_token")
         if not refresh:
             return {"status": "error", "message": "No refresh token available. Re-authorize required."}
 
-        cred_id = token.get("credential_id")
-        cred = self._data["credentials"].get(cred_id, {})
         provider = cred.get("provider")
         prov_config = PROVIDERS.get(provider, {})
 
@@ -1081,14 +1095,19 @@ class AuthManager:
                 error_msg = new_token.get("error_description") or new_token.get("error", str(new_token))
                 return {"status": "error", "message": f"Refresh failed: {error_msg}"}
 
-            # Update token data
-            token["access_token"] = new_token.get("access_token", token["access_token"])
-            if new_token.get("refresh_token"):
-                token["refresh_token"] = new_token["refresh_token"]
+            # Update token data — trên bản ĐỌC LẠI trong khoá (luồng khác có thể vừa lưu token của nó)
             expires_in = new_token.get("expires_in", 3600)
-            token["expires_at"] = (datetime.now() + timedelta(seconds=int(expires_in))).isoformat()
-            token["refreshed_at"] = datetime.now().isoformat()
-            self._save()
+            with _file_lock:
+                self._load_unlocked()
+                live = self._data["tokens"].get(token_id)
+                if live is None:
+                    return {"status": "error", "message": "The token was removed while it was being refreshed."}
+                live["access_token"] = new_token.get("access_token", live.get("access_token"))
+                if new_token.get("refresh_token"):
+                    live["refresh_token"] = new_token["refresh_token"]
+                live["expires_at"] = (datetime.now() + timedelta(seconds=int(expires_in))).isoformat()
+                live["refreshed_at"] = datetime.now().isoformat()
+                self._save()
 
             return {"status": "success", "message": "Token refreshed successfully."}
 

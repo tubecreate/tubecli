@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """Công cụ YouTube của MCP — extensions/codex_gpt/youtube_tools.py (user 22/11/2026: «thêm vào công cụ mcp luôn»).
 
-  A. youtube_channels: mọi token có quyền YouTube; KHÔNG lộ email / token; một token hỏng không che kênh khác
+  A. youtube_channels: mọi token có quyền YouTube; có email tài khoản giữ kênh (4/12), KHÔNG lộ token; một token hỏng
+     không che kênh khác
   B. youtube_videos: trạng thái scheduled, lọc, lật trang, bản Video Manager cũ → báo cập nhật
   C. youtube_schedule: khoá ĐÚNG token của kênh; chỉ gửi publish_at (không privacy); sai một dòng = không đặt dòng nào;
      bỏ hẹn; lỗi từng video; YouTube lưu giờ khác → FAILED; bản cũ → không báo «đã hẹn»
   D. youtube_update: chỉ trường được đưa; kiểm dữ liệu
   E. trình kết nối: có trong tools/list, chỉ-đọc không hẹn được, không cần duyệt, Codex GPT phải qua thẻ duyệt
+  F. youtube_accounts (4/12/2026): từng tài khoản đọc được / cần cấp quyền lại, kèm email; token mất quyền không gọi
 
 Chạy:  python tests/youtube_tools_test.py   (exit 0 = pass). Auth Manager + Video Manager giả, không gọi mạng nào.
 """
@@ -53,6 +55,7 @@ CHANNELS = {"tok-A": [{"id": "UCaaa", "title": "Kho Bài Giảng", "video_count"
             "tok-B": [{"id": "UCbbb", "title": "Other", "video_count": 1, "subscribers": 1, "extra": {}}]}
 ST = {"old": False, "installed": True, "wrong": False}
 CALLS = []
+CH_CALLS = []
 VIDEOS = [{"id": f"vid{i:05d}", "title": f"V{i}", "status": "private" if i % 2 else "public", "published_at": "2026-11-21",
            "views": i, "extra": {"publish_at": "2026-12-01T12:45:00Z" if i == 3 else ""}} for i in range(120)]
 
@@ -61,6 +64,7 @@ app = FastAPI()
 
 @app.get("/api/v1/video_manager/channels")
 async def _channels(token_id: str = "", email: str = ""):
+    CH_CALLS.append(token_id)
     if not ST["installed"]:
         raise HTTPException(404)
     if token_id not in CHANNELS:
@@ -117,7 +121,10 @@ UTC = "2099-12-01T12:45:00Z"
 reset()
 err, txt = call("youtube_channels", {})
 check("A1 hai kênh của hai token, kể cả token «expired» làm mới được", not err and "UCaaa" in txt and "UCbbb" in txt, txt)
-check("A2 không lộ email / token_id / access token", not any(x in txt for x in ("secret.", "tok-", "ya29")), txt)
+check("A2 không lộ token_id / access token", not any(x in txt for x in ("tok-", "ya29")), txt)
+check("A2b mỗi kênh kèm email tài khoản giữ nó", '"email": "secret.a@example.com"' in txt
+      and txt.index("UCaaa") < txt.index("secret.a@example.com") < txt.index("UCbbb") < txt.index("secret.b@example.com"),
+      txt)
 check("A3 token hỏng được nói ra, không che kênh khác", "could not be read" in txt and "401" in txt, txt)
 reset()
 ST["installed"] = False
@@ -225,6 +232,38 @@ err, txt = call("youtube_schedule", args, approve=no)
 check("E4 Codex GPT: chủ từ chối thẻ duyệt → không đặt gì; thẻ ghi video + giờ", err and txt == "declined" and not puts()
       and "goodvideo01" in seen[0] and WHEN in seen[0], (txt, seen))
 check("E5 Codex GPT trên máy cũng có bốn công cụ", four <= {t["name"] for t in T.list_tools()})
+
+# ── F ──
+REVOKED = {"token_id": "tok-REV", "authorized_email": "secret.d@example.com", "scopes": ["youtube"], "status": "revoked",
+           "credential_name": "App 2", "authorized_at": "2026-10-01T10:00:00"}
+Y.google_tokens = lambda: TOKENS + [REVOKED,
+                                 {"token_id": "tok-DRV", "authorized_email": "x@example.com", "scopes": ["drive"],
+                                  "status": "active"}]
+reset()
+CH_CALLS.clear()
+err, txt = call("youtube_accounts", {})
+check("F1 bốn tài khoản YouTube (bỏ token chỉ có Drive): 2 đọc được, 2 cần cấp quyền lại",
+      not err and "4 Google account(s)" in txt and "2 readable" in txt and "2 need re-authorizing" in txt, txt)
+check("F2 kênh của tài khoản đọc được có trong kết quả", "UCaaa" in txt and "Kho Bài Giảng" in txt and "UCbbb" in txt, txt)
+check("F3 có email từng tài khoản, không lộ token_id / access token",
+      all(e in txt for e in ("secret.a@example.com", "secret.c@example.com", "secret.d@example.com"))
+      and not any(x in txt for x in ("tok-", "ya29")), txt)
+check("F4 token mất quyền (không refresh) không gọi YouTube", "tok-REV" not in CH_CALLS and len(CH_CALLS) == 3, CH_CALLS)
+check("F5 chỉ cách sửa: Auth Manager", "/auth-manager" in txt, txt)
+check("F6 tài khoản lỗi đứng trước tài khoản đọc được",
+      txt.index('"needs_reauthorize"') < txt.index('"ok"'), txt)
+Y.google_tokens = lambda: [t for t in TOKENS if t["token_id"] != "tok-BAD"]
+reset()
+err, txt = call("youtube_accounts", {})
+check("F7 tất cả đọc được → không kèm lời chỉ cách sửa", not err and "Auth Manager" not in txt and "0 need" in txt, txt)
+Y.google_tokens = lambda: []
+err, txt = call("youtube_accounts", {})
+check("F8 chưa có tài khoản → nói chủ vào Auth Manager", err and "Auth Manager" in txt, txt)
+check("F9 mask_email", Y.mask_email("richardkoko01@gmail.com") == "ri*********01@gmail.com"
+      and Y.mask_email("abc@x.io") == "a***@x.io" and Y.mask_email("") == "", Y.mask_email("richardkoko01@gmail.com"))
+check("F10 youtube_accounts có ở kết nối chỉ-đọc và ở Codex GPT",
+      "youtube_accounts" in {t["name"] for t in CC.list_tools("read")}
+      and "youtube_accounts" in {t["name"] for t in T.list_tools()})
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

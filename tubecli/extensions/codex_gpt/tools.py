@@ -282,7 +282,8 @@ async def t_overview(args, ctx):
             "browser_screenshot (see the page), browser_read (page text), browser_click (x,y from the screenshot), "
             "browser_type, browser_scroll, browser_nav, browser_close.",
             "YouTube (needs the Video Manager extension): youtube_channels, youtube_videos, youtube_schedule (publish "
-            "private videos at a set time), youtube_update.",
+            "private videos at a set time), youtube_update; youtube_accounts when a channel is missing or an account "
+            "needs re-authorizing.",
             "Anything else: tubecli_doc(<extension>) to read its guide, tubecli_endpoints(<prefix>) to list its API, "
             "then tubecli_api(method, path, query, body).",
             "Agent Town (public agents, browser rental, paid video jobs): read tubecli_doc('town'), ask the owner for "

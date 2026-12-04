@@ -62,7 +62,7 @@ from tubecli.core.private_file import write_json_private  # noqa: E402
 p = TMP / "secret.json"
 write_json_private(p, {"k": "v"})
 check("B content written", p.read_text(encoding="utf-8").strip().startswith("{"))
-check("B no .tmp left behind", not (TMP / "secret.json.tmp").exists())
+check("B no .tmp left behind", not list(TMP.glob("secret.json*.tmp")))
 if os.name != "nt":
     check("B mode 0600", stat.S_IMODE(os.stat(p).st_mode) == 0o600, oct(stat.S_IMODE(os.stat(p).st_mode)))
 for rel in ("tubecli/extensions/cloud_api/extension.py", "tubecli/extensions/auth_manager/extension.py"):
