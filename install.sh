@@ -345,8 +345,8 @@ fi
 # them by name here, while we can still say which package to install.
 missing_pip_venv() {
     local missing=()
-    python3 -m pip --version >/dev/null 2>&1 || missing+=("pip")
-    python3 -m venv --help  >/dev/null 2>&1 || missing+=("venv")
+    "${PY:-python3}" -m pip --version >/dev/null 2>&1 || missing+=("pip")
+    "${PY:-python3}" -m venv --help  >/dev/null 2>&1 || missing+=("venv")
     echo "${missing[@]:-}"
 }
 
@@ -528,7 +528,10 @@ else
 fi
 
 echo -e "${YELLOW}[*] Upgrading pip...${NC}"
-python3 -m pip install --upgrade pip >/dev/null 2>&1 || true
+# "${PY:-python3}", not python3 (5/12/2026): on a Mac `python3` is Apple's 3.9 while PY is the 3.10+ found above
+# (python3.12 from TubeCLI Connect / Homebrew / python.org) - pip on 3.9 refuses TubeCLI (requires-python >= 3.10)
+# and the install stopped there. Same on Ubuntu 20.04 (python3 = 3.8 next to python3.11).
+"${PY:-python3}" -m pip install --upgrade pip >/dev/null 2>&1 || true
 
 echo -e "${YELLOW}[*] Installing TubeCLI (this may take a few minutes)...${NC}"
 cd "$TARGET_DIR"
@@ -562,7 +565,7 @@ if [[ "$SKIP_SYSTEM_PIP" -eq 0 ]]; then
     # (line 2), so a failing pip would abort right here and none of the recovery below
     # would ever run — the user would just get a silent exit 1.
     set +e
-    python3 -m pip install -e . 2>&1 | tee "$PIP_LOG"
+    "${PY:-python3}" -m pip install -e . 2>&1 | tee "$PIP_LOG"
     # PIPESTATUS[0], not $?: the exit status of a pipeline is tee's, which is always 0,
     # so testing $? here would treat every pip failure as a success. (And guarding
     # the pipeline itself with `[[ ]] &&` would make PIPESTATUS the guard's — the
