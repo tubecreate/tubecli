@@ -2,6 +2,16 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.253 — 2026-12-05
+
+### Connect a Mac that has no developer tools or Python 3.10
+- The one-line "Connect my computer" command for macOS now runs a small bootstrap (`client/connect.sh`). On a Mac
+  without Apple's Command Line Tools, `python3` and `git` only open Apple's install dialog, and the command used to
+  stop there. The bootstrap opens that installer and waits for it, then finds a Python 3.10 or newer — or downloads
+  Python 3.12 into `~/.tubecli/python`, with no admin password and no Homebrew — and starts the connector with it.
+- The installer (`install.sh`) runs pip with the Python 3.10+ it found instead of `python3`, which is Apple's 3.9 on a
+  Mac and 3.8 on Ubuntu 20.04; both refused TubeCLI and the install stopped.
+
 ## 2026.08.09.252 — 2026-11-29
 
 ### Task Board: duplicates are found by topic, not by look-alike titles
