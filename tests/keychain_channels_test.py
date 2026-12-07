@@ -263,5 +263,41 @@ check("G5 chưa refresh ⇒ dữ liệu cũ (chưa có kênh mới)", "Nothing m
 r = call({"query": "Brand Podcast", "refresh": True})
 check("G6 refresh ⇒ đồng bộ rồi tìm thấy", "Synced just now" in text(r) and "Brand Podcast" in text(r), text(r))
 
+# ── H: kênh YouTube đọc trong APP YouTube của phone (7/12/2026) ───────────────
+PHONES[0]["accounts"][0]["youtube"] = [{"name": "Thai Cooking Daily", "handle": "@ThaiCooking"}]   # trùng VM
+PHONES[0]["accounts"][1]["youtube"] = [{"name": "Not Google", "handle": "@notgoogle"}]   # TikTok ⇒ bỏ qua
+PHONES[0]["accounts"].append({"platform": "google", "account": "brand.owner@gmail.com", "signedIn": True,
+                              "chosen": False, "youtube": [{"name": "Phone Only", "handle": "@phoneonly"}]})
+PHONES.append({"id": "a452ddb", "name": "galaxy 16", "state": "running", "accounts": [
+    {"platform": "google", "account": "brand.owner@gmail.com", "signedIn": True, "chosen": True,
+     "youtube": [{"name": "Phone Only", "handle": "@PhoneOnly"}, {"name": "", "handle": ""}, "junk"]}]})
+sync()
+res = find()
+k = acc_of(res, "google", "k0614159489@gmail.com")
+thai = [c for c in k["channels"] if c["name"] == "Thai Cooking Daily"]
+check("H1 cùng @handle (khác hoa thường) ⇒ một kênh, đi được cả hai đường", len(thai) == 1
+      and thai[0]["via"] == ["video_manager", "phone"] and thai[0]["phones"] == ["ac5a797"]
+      and thai[0]["id"] == "UCaaa111", thai)
+b = acc_of(res, "google", "brand.owner@gmail.com")
+po = [c for c in b["channels"] if c["handle"].lower() == "@phoneonly"]
+check("H2 kênh chỉ có trên phone ⇒ via phone, gộp 2 phone, URL theo @handle", len(po) == 1
+      and po[0]["via"] == ["phone"] and sorted(po[0]["phones"]) == ["a452ddb", "ac5a797"]
+      and po[0]["url"] == "https://www.youtube.com/@phoneonly", po)
+check("H3 bỏ mục rác trong danh sách kênh của phone", all(c.get("name") or c.get("handle") for c in b["channels"]))
+r = find("@phoneonly")
+check("H4 tìm theo @handle kênh trên phone ⇒ đúng Google", r["rows"] and r["rows"][0]["account"] == "brand.owner@gmail.com",
+      r["rows"][:1])
+r = call({"query": "@phoneonly"})
+t = text(r)
+check("H5 chữ cho agent: đăng được qua app YouTube trên phone nào", "YouTube app on" in t and "galaxy 16 (device a452ddb)" in t
+      and "root3 (device ac5a797)" in t and "Video Manager API" not in t.split("Phone Only")[1].split("\n")[0], t)
+r = call({"query": "Thai Cooking Daily"})
+t = text(r)
+check("H6 kênh đi cả hai đường ⇒ nêu cả Video Manager và app", "Video Manager API" in t and "YouTube app on root3" in t, t)
+rows = find()["rows"]
+check("H7 TikTok / Facebook không mang «via»", all("via" not in c for row in rows for c in row["channels"]
+                                                   if c["platform"] != "youtube"))
+check("H8 «youtube» của tài khoản TikTok bị bỏ qua", not find("@notgoogle")["rows"])
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

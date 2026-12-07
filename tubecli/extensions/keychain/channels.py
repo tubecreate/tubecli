@@ -5,7 +5,8 @@ theo tên kênh hoặc email thì xác định được kênh + phone»).
 Hai nguồn, đọc bằng API của chính TubeCLI trong tiến trình (không cần sửa extension nào):
   video_manager — GET /api/v1/video_manager/accounts?provider=youtube, rồi mỗi email GET /channels?provider=youtube
                   ⇒ mọi kênh YouTube (cả kênh thương hiệu) của từng Google đã cấp quyền OAuth
-  phone         — GET /api/v1/android/find ⇒ mỗi phone: các Google đang đăng nhập (nhiều), @TikTok, tên Facebook
+  phone         — GET /api/v1/android/find ⇒ mỗi phone: các Google đang đăng nhập (nhiều), @TikTok, tên Facebook,
+                  và kênh YouTube đọc được trong APP YouTube của phone (android_app_youtube_channels / lượt đăng)
 
 Kết quả vào bảng liên kết của két (store.replace_links) — KHÔNG có bí mật, chỉ tên kênh / id / phone. Khi đọc, mỗi
 dòng được ghép với tài khoản Keychain cùng email / @handle / tên (nếu có): email chưa có trong két vẫn tra được.
@@ -132,6 +133,19 @@ async def collect_phones(call: Call) -> Tuple[List[Dict[str, Any]], List[str], b
             e = by.setdefault(key, {"platform": plat, "account": acc, "phones": [], "channels": []})
             e["phones"].append({"id": pid, "name": str(p.get("name") or pid)[:80], "state": p.get("state") or "",
                                 "signedIn": bool(a.get("signedIn")), "chosen": bool(a.get("chosen"))})
+            for c in (a.get("youtube") or []) if plat == "google" else []:   # kênh trong app YouTube của phone
+                if not isinstance(c, dict) or not (c.get("handle") or c.get("name")):
+                    continue
+                h = str(c.get("handle") or "").strip()[:120]
+                ch = next((x for x in e["channels"] if x["platform"] == "youtube"
+                           and _chan_sig(x) == _chan_sig({"platform": "youtube", "handle": h, "name": c.get("name")})),
+                          None)
+                if ch is None:
+                    ch = {"platform": "youtube", "id": "", "name": str(c.get("name") or "")[:200], "handle": h,
+                          "url": f"https://www.youtube.com/{h}" if h.startswith("@") else "", "phones": []}
+                    e["channels"].append(ch)
+                if pid not in ch["phones"]:
+                    ch["phones"].append(pid)
             if plat == "tiktok" and not e["channels"]:
                 h = acc.lstrip("@")
                 e["channels"].append({"platform": "tiktok", "id": "", "name": "@" + h, "handle": "@" + h,
@@ -140,6 +154,14 @@ async def collect_phones(call: Call) -> Tuple[List[Dict[str, Any]], List[str], b
                 e["channels"].append({"platform": "facebook", "id": "", "name": acc[:200], "handle": "",
                                       "url": "", "page": bool(a.get("page"))})
     return list(by.values()), [], True
+
+
+def _chan_sig(c: Dict[str, Any]) -> Tuple[str, str]:
+    """Khoá gộp kênh: YouTube theo @handle (Video Manager có id, app trên phone chỉ có @handle), còn lại theo id/tên."""
+    h = str(c.get("handle") or "").strip().lower()
+    if c.get("platform") == "youtube" and h:
+        return ("youtube", h if h.startswith("@") else "@" + h)
+    return (str(c.get("platform") or ""), str(c.get("id") or c.get("name") or "").lower())
 
 
 # ── đồng bộ ────────────────────────────────────────────────────────────────
@@ -209,12 +231,22 @@ def view(store, query: str = "", limit: int = 200) -> Dict[str, Any]:
     for key, ln in links.items():
         by = ln.get("by") or {}
         vm, ph = by.get("video_manager") or {}, by.get("phone") or {}
-        chans, seen = [], set()
-        for c in (vm.get("channels") or []) + (ph.get("channels") or []):
-            sig = (c.get("platform"), c.get("id") or c.get("name"))
-            if sig not in seen:
-                seen.add(sig)
-                chans.append(c)
+        chans, seen = [], {}
+        # via: đường đăng biết được — video_manager (API, theo token) / phone (app YouTube trên phone)
+        for src, lst in (("video_manager", vm.get("channels") or []), ("phone", ph.get("channels") or [])):
+            for c in lst:
+                sig = _chan_sig(c)
+                cur = seen.get(sig)
+                if cur is None:
+                    cur = dict(c)
+                    if c.get("platform") == "youtube":
+                        cur["via"] = []
+                    seen[sig] = cur
+                    chans.append(cur)
+                elif src == "phone" and c.get("phones"):
+                    cur["phones"] = sorted(set(cur.get("phones") or []) | set(c["phones"]))
+                if c.get("platform") == "youtube" and src not in cur["via"]:
+                    cur["via"].append(src)
         row = {"platform": ln.get("platform"), "account": ln.get("account"), "channels": chans,
                "phones": ph.get("phones") or [], "youtube_auth": vm.get("auth") or "",
                "error": vm.get("error") or ""}
@@ -268,6 +300,7 @@ def text(res: Dict[str, Any], query: str = "") -> str:
     lines.insert(0, f"{res.get('total', len(rows))} account(s){' matching ' + repr(query) if query else ''} "
                     "(channels from Video Manager / phones, no secrets):")
     names = {"google": "Google", "tiktok": "TikTok", "facebook": "Facebook"}
+    phone_names = {p["id"]: p["name"] for r in rows for p in r.get("phones") or []}
     for r in rows:
         kc = r.get("keychain")
         tag = (f"Keychain: {kc['label'] or kc['username']}" + (f", group {kc['group']}" if kc.get("group") else "")
@@ -282,7 +315,17 @@ def text(res: Dict[str, Any], query: str = "") -> str:
                 bits.append(c["id"])
             if c.get("subscribers") not in (None, ""):
                 bits.append(f"{c['subscribers']} subscribers")
-            lines.append(f"    {c.get('platform')} channel: " + " · ".join(str(b) for b in bits if b))
+            line = f"    {c.get('platform')} channel: " + " · ".join(str(b) for b in bits if b)
+            via = c.get("via") or []
+            if c.get("platform") == "youtube" and via:
+                ways = []
+                if "video_manager" in via:
+                    ways.append("Video Manager API (youtube_* tools, by channel id)")
+                if "phone" in via:
+                    ways.append("YouTube app on " + ", ".join(f"{phone_names.get(d, d)} (device {d})"
+                                                              for d in c.get("phones") or []))
+                line += " — can post via " + " and ".join(ways)
+            lines.append(line)
         if r.get("error"):          # token hết hạn mà vẫn tự làm mới được thì không báo — chỉ báo khi đọc hỏng thật
             lines.append(f"    YouTube channels could not be read now ({r['error']}) — re-authorize the email in "
                          "Video Manager; channels shown are from the last good read")
