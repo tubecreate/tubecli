@@ -1236,6 +1236,26 @@ def _kc_secret(args: Dict[str, Any], key: str, cap: int) -> str:
     return v
 
 
+async def t_keychain_channels(args, ctx):
+    """Kênh YouTube / TikTok / Facebook ↔ tài khoản ↔ phone (keychain/channels.py) — tra theo tên kênh, @handle, email."""
+    from tubecli.extensions.keychain import channels as CH
+    st = _kc_store()
+    q = _str(args, "query", False, 200)
+    refreshed = None
+    if args.get("refresh") is True or CH.stale(st):
+        refreshed = await CH.sync(st, CH.app_caller(ctx["app"]))
+    res = await asyncio.to_thread(CH.view, st, q, _int(args, "limit", 30, 1, 200))
+    out = CH.text(res, q)
+    if refreshed is not None:
+        yt, ph = refreshed.get("youtube") or {}, refreshed.get("phones") or {}
+        out = (f"Synced just now: {yt.get('channels', 0)} YouTube channel(s) of {yt.get('accounts', 0)} Google "
+               f"account(s), {ph.get('accounts', 0)} account(s) on {ph.get('phones', 0)} phone(s).\n") + out
+    if res.get("rows"):
+        out += ("\nNext: start a phone with android_open (device + server); YouTube videos with youtube_videos / "
+                "youtube_schedule using the Google email above.")
+    return text_result(out)
+
+
 async def t_keychain_accounts(args, ctx):
     st = _kc_store()
     platform = _str(args, "platform", False, 20).lower()
@@ -1701,6 +1721,16 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
           "filter": {**S, "description": "text in the username, label, note or group"},
           "group": {**S, "description": "only this group (\"\" = accounts without a group)"},
           "limit": {**I, "description": "1-500, default 100"}}, [], t_keychain_accounts, perm=KEYCHAIN_PERM),
+    Tool("keychain_channels", "Which YouTube channels, TikTok accounts and Facebook pages belong to which Google / "
+         "TikTok / Facebook account, and which Android phones hold them (one phone can hold many accounts). Search by "
+         "channel name, @handle, channel id or URL, email, phone name or Keychain label. Channels come from Video "
+         "Manager (YouTube API) and the phones (Android Phones); refresh: true reads them again (also done "
+         "automatically when the last read is over 6 hours old). No secrets. Then use android_open to start the "
+         "phone, or youtube_* with the Google email.",
+         {"query": {**S, "description": "channel name, @handle, channel id/URL, email, phone name or Keychain label; "
+                                        "empty = everything"},
+          "refresh": {"type": "boolean", "description": "true = read channels and phones again first (10–60 s)"},
+          "limit": {**I, "description": "1-200, default 30"}}, [], t_keychain_channels, perm=KEYCHAIN_PERM),
     Tool("keychain_save", "Save an account the USER gave you into the owner's encrypted TubeCLI Keychain, so TubeCLI "
          "(browser profiles, Android phones: android_google_login) can sign in with it without anyone seeing the "
          "password again. Creates the account, or updates the one with the same platform + username (or `id`): only "

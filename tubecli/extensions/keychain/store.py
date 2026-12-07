@@ -27,7 +27,9 @@ STATUSES = ["active", "checkpoint", "dead"]   # đang dùng / bị chặn-xác m
 # proxy (24/11/2026): chuỗi proxy thường mang user:mật khẩu của nhà cung cấp — cũng là bí mật; danh sách chỉ hiện host:port.
 _SECRET_FIELDS = ("secret", "recovery", "totp", "proxy")
 # Cloud đọc để biết két này hiểu nhóm / proxy / dán hàng loạt chưa (máy cũ bỏ qua trường lạ = mất dữ liệu người dùng dán).
-FEATURES = ["groups", "proxy", "bulk"]
+FEATURES = ["groups", "proxy", "bulk", "channels"]
+# Nguồn của bảng liên kết tài khoản ↔ kênh ↔ phone (channels.py): mỗi nguồn đồng bộ thay TOÀN BỘ phần của nó.
+LINK_SOURCES = ("video_manager", "phone")
 MAX_GROUP = 60
 MAX_BULK = 2000
 
@@ -63,6 +65,10 @@ class KeychainStore:
         self._lock = threading.RLock()
         self._items: Dict[str, Dict[str, Any]] = {}
         self._groups: List[str] = []          # nhóm chủ tạo bằng «+» — sống cả khi chưa có tài khoản nào
+        # Bảng liên kết (7/12/2026): "<nền tảng>:<email|@handle|tên>" → {platform, account, by: {nguồn: {...}}}.
+        # KHÔNG có bí mật — chỉ tên kênh / id / phone. Là bộ đệm dựng lại được bằng đồng bộ.
+        self._links: Dict[str, Dict[str, Any]] = {}
+        self._links_meta: Dict[str, Dict[str, Any]] = {}
         self._loaded = False
 
     # ── nạp / lưu ────────────────────────────────────────────────────────
@@ -76,6 +82,10 @@ class KeychainStore:
                     data = json.load(f)
                 self._items = {x["id"]: x for x in data.get("accounts", []) if x.get("id")}
                 self._groups = [g for g in (clean_group(x) for x in data.get("groups") or []) if g]
+                links = data.get("links")
+                self._links = {k: v for k, v in links.items() if isinstance(v, dict)} if isinstance(links, dict) else {}
+                meta = data.get("links_meta")
+                self._links_meta = meta if isinstance(meta, dict) else {}
             except Exception as e:
                 logger.error("Keychain: đọc %s lỗi: %s", self._file, e)
                 self._items = {}
@@ -84,7 +94,8 @@ class KeychainStore:
     def _save(self):
         tmp = self._file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"accounts": list(self._items.values()), "groups": self._groups}, f,
+            json.dump({"accounts": list(self._items.values()), "groups": self._groups,
+                       "links": self._links, "links_meta": self._links_meta}, f,
                       ensure_ascii=False, indent=2)
         os.replace(tmp, self._file)   # thay nguyên tử, không để file dở
 
@@ -338,3 +349,53 @@ class KeychainStore:
             by[x.get("platform") or "?"] = by.get(x.get("platform") or "?", 0) + 1
         by["total"] = len(items)
         return by
+
+    # ── bảng liên kết tài khoản ↔ kênh ↔ phone ─────────────────────────────
+    def replace_links(self, source: str, entries: List[Dict[str, Any]], errors: Optional[List[str]] = None,
+                      ok: bool = True) -> int:
+        """Thay TOÀN BỘ phần của một nguồn bằng entries = [{platform, account, …dữ liệu nguồn}].
+
+        ok=False (nguồn hỏng hẳn: extension chưa cài, máy lỗi) ⇒ giữ nguyên dữ liệu cũ, chỉ ghi lỗi — một lần đồng
+        bộ hỏng không được xoá mất kênh đã biết."""
+        if source not in LINK_SOURCES:
+            raise ValueError("unknown link source: %s" % source)
+        now = _now()
+        n = 0
+        with self._lock:
+            self._ensure()
+            if ok:
+                for k in list(self._links):
+                    by = self._links[k].get("by") or {}
+                    by.pop(source, None)
+                    if not by:
+                        del self._links[k]
+                for e in entries or []:
+                    key = link_key(e.get("platform"), e.get("account"))
+                    if not key:
+                        continue
+                    row = self._links.setdefault(key, {"platform": str(e["platform"]).lower(),
+                                                       "account": str(e["account"]).strip(), "by": {}})
+                    data = {k: v for k, v in e.items() if k not in ("platform", "account")}
+                    data["seen_at"] = now
+                    row.setdefault("by", {})[source] = data
+                    n += 1
+            prev = self._links_meta.get(source) or {}
+            self._links_meta[source] = {"synced_at": now if ok else prev.get("synced_at"), "tried_at": now,
+                                        "ok": bool(ok), "errors": [str(x)[:300] for x in (errors or [])][:20]}
+            self._save()
+        return n
+
+    def links(self) -> Dict[str, Any]:
+        """Bản sao bảng liên kết + trạng thái từng nguồn (không có bí mật)."""
+        with self._lock:
+            self._ensure()
+            return json.loads(json.dumps({"links": self._links, "meta": self._links_meta}))
+
+
+def link_key(platform, account) -> str:
+    """Khoá bảng liên kết: nền tảng + tài khoản chuẩn hoá (email/tên viết thường, @handle TikTok bỏ «@»)."""
+    p = str(platform or "").strip().lower()
+    a = " ".join(str(account or "").split()).lower()
+    if p == "tiktok":
+        a = a.lstrip("@")
+    return f"{p}:{a}" if p and a else ""
