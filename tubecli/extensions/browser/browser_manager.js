@@ -30,6 +30,16 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import { createRequire } from 'module';
 
+// CommonJS dùng chung với preview_server.cjs / script_runner.js. File này cũng đi qua
+// hot-patch (cloud public/patch) tới máy lõi cũ CHƯA có module — thiếu thì coi như
+// không có hồ sơ ngoài nào, đừng làm chết cả trình duyệt.
+let externalBrowser;
+try {
+    externalBrowser = createRequire(import.meta.url)('./external_browser.cjs');
+} catch (e) {
+    externalBrowser = { externalOf: () => null };
+}
+
 // Tên miền Google cho --host-resolver-rules khi máy ở Trung Quốc không tới được Google (xem launch ShardX).
 export const GOOGLE_HOSTS = ['google.com', '*.google.com', 'google.com.hk', '*.google.com.hk'];
 
@@ -853,6 +863,21 @@ export function clearSavedSession(profilePath) {
     return removed;
 }
 
+/**
+ * Proxy về dạng ShardX/Chromium đọc được: `scheme://user:pass@host:port` hoặc `scheme://host:port`.
+ * Nhận thêm `host:port`, `host:port:user:pass` (dạng nhà cung cấp, có hay không scheme), `user:pass@host:port` không
+ * scheme. Không có scheme → http (cùng luật proxy_pool._add_scheme). Mật khẩu được phép chứa dấu «:».
+ * Chuỗi không nhận ra → trả nguyên văn để bước kiểm phía sau báo lỗi rõ.
+ */
+function engineProxyForm(raw) {
+    let v = String(raw || '').trim();
+    if (!v) return v;
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) v = 'http://' + v;
+    const m = v.match(/^([a-z][a-z0-9+.-]*):\/\/([^:\/@\s]+):(\d{1,5}):([^:\/@\s]+):([^\/@\s]+)\/?$/i);
+    if (m) return `${m[1]}://${m[4]}:${m[5]}@${m[2]}:${m[3]}`;
+    return v;
+}
+
 export class BrowserManager {
     constructor(config = {}) {
         this.baseDir = config.baseDir || './profiles';
@@ -1090,6 +1115,8 @@ export class BrowserManager {
 
     async getFingerprint(profileName, options = {}) {
         const profilePath = await this.ensureProfile(profileName);
+        // Trình duyệt ngoài tự giữ vân tay — không xin vân tay BAS/ShardX cho nó.
+        if (externalBrowser.externalOf(profilePath)) return null;
         const fingerprintPath = path.join(profilePath, 'fingerprint_saved.json');
         const legacyFingerprintPath = path.join(profilePath, 'fingerprint.json');
         const configPath = path.join(profilePath, 'config.json');
@@ -1625,7 +1652,36 @@ export class BrowserManager {
         }
     }
 
+    // Hồ sơ của trình duyệt NGOÀI (ixBrowser…): phần mềm kia tự lo vân tay, proxy,
+    // cookie. Ta chỉ mở qua API cục bộ của nó rồi gắn CDP — đi trước mọi bước của
+    // ShardX/BAS (khoá dịch vụ, khoá Singleton, proxy, ghim nhân). null = hồ sơ thường.
+    async _launchExternal(profileName, options = {}) {
+        const extDir = path.resolve(this.baseDir, profileName);
+        const external = externalBrowser.externalOf(extDir);
+        if (!external) return null;
+        if (options.isolate) {
+            throw new Error(`Hồ sơ ${external.label || external.provider} không chạy được ở chế độ cô lập mạng.`);
+        }
+        const { chromium } = await import('playwright');
+        const { context, info } = await externalBrowser.connectExternal(chromium, external, extDir,
+            { log: (m) => console.log(m) });
+        this.lastLaunchInfo = {
+            profile: profileName,
+            pin: null,
+            engine: 'external',
+            provider: external.provider,
+            provider_label: external.label || external.provider,
+            external_id: String(external.id),
+            cdp_port: info.port,
+            cdp_address: info.address,
+            opened_by_tubecli: info.openedByUs,
+        };
+        return context;
+    }
+
     async launch(profileName, options = {}) {
+        const externalCtx = await this._launchExternal(profileName, options);   // ixBrowser…
+        if (externalCtx) return externalCtx;
         await this.fetchServiceKey();
         const profilePath = await this.ensureProfile(profileName);
         // Khoá sót của phiên trước làm Chromium bỏ chạy ("Failed to create a
@@ -2086,6 +2142,9 @@ export class BrowserManager {
      */
     async _launchShardX({ profileName, profilePath, shardxExePath, proxy, fingerprint, headless, args, targetChromiumVer, isolate = false }) {
         console.log(`[ShardX] Launching with native engine at: ${shardxExePath}`);
+        // Dạng nhà cung cấp (25/11/2026, linux-ts2: «ram cpu còn nhiều mà mở browser không được» — hồ sơ lưu
+        // «ip:port:user:pass» trần, dán từ bảng tính / Keychain): viết lại thành dạng engine đọc được thay vì từ chối.
+        proxy = engineProxyForm(proxy);
 
         const configPath = path.join(profilePath, 'config.json');
         const conf = await fs.pathExists(configPath) ? await fs.readJson(configPath) : {};

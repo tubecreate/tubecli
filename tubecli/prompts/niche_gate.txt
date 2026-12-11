@@ -4,6 +4,9 @@ about the stock market") is OFF the niche.
 
 CHANNEL NICHE: {{niche}}
 MUST RELATE TO: {{must_relate_to}}
+TOPICS THE CHANNEL AVOIDS: {{avoid}}
+(Judge these by MEANING. Content that is ABOUT one of them is off the niche; the same word used in passing on
+an on-niche subject — a market in a Bible story, "healthy" in a faith talk — is fine.)
 AUDIENCE LANGUAGE: {{language}}
 
 CONTENT TYPE: {{kind}}

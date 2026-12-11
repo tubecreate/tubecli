@@ -101,7 +101,7 @@ let lastExit = null;
 class ExitSignal extends Error {}
 const fakeProcess = { exit: (c) => { lastExit = c; throw new ExitSignal(); } };
 
-function makeSandbox(initialEver, dir, attach) {
+function makeSandbox(initialEver, dir, attach, external) {
     const prelude = `
         // preview_server.cjs:51 khai  const attachMode = attachCdpPort > 0.
         // onBrowserDeath rẽ nhánh theo nó, nên sandbox PHẢI cấp — thiếu là
@@ -113,6 +113,10 @@ function makeSandbox(initialEver, dir, attach) {
         let everReady = opts.ever;
         let __fatalEmitted = false;
         let storageDirRef = opts.dir;
+        // preview_server.cjs: trình duyệt ngoài (ixBrowser…) — lastLaunchInfo của lượt mở,
+        // null với ShardX/BAS. onBrowserDeath xoá sổ phiên của nó khi cửa sổ bị đóng.
+        let externalSession = opts.external || null;
+        const externalBrowser = { SESSION_FILE: 'external_session.json' };
         const profileName = 'tuan5';
         const __ev = { broadcasts: [], logs: [], serverClosed: false };
         function broadcast(d) { __ev.broadcasts.push(d); }
@@ -124,7 +128,7 @@ function makeSandbox(initialEver, dir, attach) {
                  clearLastError, classifyFatal, isReady: () => everReady };
     `;
     const factory = new Function('fs','path','process','opts', prelude + funcs + ret);
-    return factory(fs, path, fakeProcess, { ever: initialEver, dir, attach: !!attach });
+    return factory(fs, path, fakeProcess, { ever: initialEver, dir, attach: !!attach, external });
 }
 
 const errFile = path.join(TMP, 'preview_last_error.json');
@@ -203,6 +207,23 @@ function ok(label, cond, extra) { if (!cond) { bad++; console.error('FAIL', labe
     lastExit = null;
     try { s5.onBrowserDeath('disconnected', 'crashed'); } catch (e) {}
     ok('A5 thuong: chet truoc khi thay hinh VAN la su co', lastExit !== 0, 'lastExit=' + lastExit);
+
+    // ── A6. TRÌNH DUYỆT NGOÀI: người dùng bấm X trong ixBrowser → sổ phiên chết theo,
+    // để nút Stop sau này không đóng nhầm cửa sổ người dùng tự mở lại bằng tay.
+    rm();
+    const sess = path.join(TMP, 'external_session.json');
+    fs.writeFileSync(sess, JSON.stringify({ opened_by_tubecli: true }));
+    const s6 = makeSandbox(true, TMP, false, { engine: 'external', opened_by_tubecli: true });
+    lastExit = null;
+    try { s6.onBrowserDeath('disconnected'); } catch (e) {}
+    ok('A6 ngoai: xoa external_session.json', !fs.existsSync(sess));
+    ok('A6 ngoai: thoat 0 nhu dong binh thuong', lastExit === 0, 'lastExit=' + lastExit);
+    // Hồ sơ thường: không đụng file trùng tên (nếu có).
+    fs.writeFileSync(sess, '{}');
+    const s7 = makeSandbox(true, TMP, false, null);
+    try { s7.onBrowserDeath('disconnected'); } catch (e) {}
+    ok('A6 thuong: khong dung sổ phien', fs.existsSync(sess));
+    try { fs.unlinkSync(sess); } catch (e) {}
 
     process.exit(bad ? 1 : 0);
 })();

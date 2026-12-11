@@ -269,6 +269,10 @@ class ImagesRequest(BaseModel):
     size: Optional[str] = None             # "1792x1024" kiểu OpenAI/9Router — chỉ lấy hướng khung
     aspect_ratio: Optional[str] = None     # "16:9" … thắng size khi có
     response_format: str = "b64_json"
+    # Lưu ảnh thành FILE trên máy chủ (11/12/2026 — agent qua MCP: b64_json của một ảnh > 20 000 ký tự MCP trả về, bị cắt,
+    # không dùng được). Tên file trần (vd "b10_hop") → data/images/muse/<tên>.jpg; n > 1 → <tên>_2.jpg, <tên>_3.jpg…
+    output_path: str = ""
+    include_b64: Optional[bool] = None    # None = có b64 khi KHÔNG lưu file (giữ hành vi cũ)
 
 
 def aspect_from(size: Optional[str], aspect: Optional[str]) -> str:
@@ -332,7 +336,15 @@ async def api_images(req: ImagesRequest):
                                                muse.IMAGE_TIMEOUT, req.thread_id or "")
             else:
                 data = await asyncio.to_thread(muse.generate_image_bytes, req.prompt, ar)
-            out.append({"b64_json": base64.b64encode(data).decode("ascii"), "revised_prompt": req.prompt})
+            item = {"revised_prompt": req.prompt}
+            dst = _save_target(_nth_name(req.output_path, len(out)), "images", ".jpg") if req.output_path else ""
+            if dst:
+                with open(dst, "wb") as f:
+                    f.write(data)
+                item.update(path=dst, bytes=len(data))
+            if req.include_b64 or (req.include_b64 is None and not dst):
+                item["b64_json"] = base64.b64encode(data).decode("ascii")
+            out.append(item)
     except muse.MuseError as e:
         if not out:
             _drop_files(refs)
@@ -363,6 +375,9 @@ class VideosRequest(BaseModel):
 # mất 75–200 s → 2/5 cảnh raft #318 rớt. Giờ máy gọi gửi wait=false, nhận {id}, rồi hỏi tiến độ; kết quả giữ JOB_TTL giây.
 _VIDEO_JOBS: dict = {}
 JOB_TTL = 1800
+# Chờ mặc định của API video khi bên gọi không nói (11/12/2026, agent linux-ts2: 180 s của pipeline không đủ, Muse giờ
+# quay + dựng thẻ video lâu hơn). Pipeline content_video vẫn giữ muse.VIDEO_TIMEOUT (3 phút / cảnh, quy tắc 10/10/2026).
+API_VIDEO_TIMEOUT = 600
 
 
 def _prune_jobs() -> None:
@@ -371,20 +386,32 @@ def _prune_jobs() -> None:
         _VIDEO_JOBS.pop(k, None)
 
 
-def _save_target(name: str) -> str:
-    """Tên file trần → <DATA_DIR>/videos/muse/<tên>.mp4 (không cho thoát khỏi thư mục đó)."""
-    name = os.path.basename(str(name or "").strip()) if name else ""
+def _save_target(name: str, kind: str = "videos", ext: str = ".mp4") -> str:
+    """Tên file trần → <DATA_DIR>/<kind>/muse/<tên><ext> (không cho thoát khỏi thư mục đó). Ảnh: kind="images",
+    ext=".jpg" (đuôi ảnh khác người gọi ghi — .png, .webp — vẫn đổi về .jpg: bytes là JPEG)."""
+    name = os.path.basename(str(name or "").replace("\\", "/").strip()) if name else ""
     if not name:
         return ""
-    if not name.lower().endswith(".mp4"):
-        name += ".mp4"
+    stem, cur = os.path.splitext(name)
+    if ext == ".mp4":
+        name = name if cur.lower() == ".mp4" else name + ".mp4"
+    else:
+        name = (stem if cur.lower() in (".jpg", ".jpeg", ".png", ".webp") else name) + ext
     try:
         from tubecli.config import DATA_DIR
-        base = os.path.join(str(DATA_DIR), "videos", "muse")
+        base = os.path.join(str(DATA_DIR), kind, "muse")
     except Exception:      # noqa: BLE001
-        base = os.path.join(os.path.expanduser("~"), "tubecli_muse_videos")
+        base = os.path.join(os.path.expanduser("~"), f"tubecli_muse_{kind}")
     os.makedirs(base, exist_ok=True)
     return os.path.join(base, name)
+
+
+def _nth_name(name: str, i: int) -> str:
+    """Ảnh thứ i (0 = đầu) của một lượt n ảnh: «hop» → hop, hop_2, hop_3…"""
+    if i <= 0:
+        return name
+    stem, ext = os.path.splitext(os.path.basename(str(name or "")))
+    return f"{stem}_{i + 1}{ext}"
 
 
 def _clip_payload(clip: dict, output_path: str = "", include_b64=None) -> dict:
@@ -443,7 +470,7 @@ async def api_videos(req: VideosRequest):
     import tempfile
     tmp = tempfile.mkdtemp(prefix="muse_vid_")
     args = (req.prompt, tmp, refs, req.aspect_ratio or "16:9", bool(req.continue_from), req.thread_id or "",
-            int(req.timeout or muse.VIDEO_TIMEOUT))
+            int(req.timeout or API_VIDEO_TIMEOUT))
     if req.wait is False:
         import threading
         _prune_jobs()

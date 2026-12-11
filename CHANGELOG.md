@@ -2,6 +2,99 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.255 — 2026-12-11
+
+### Muse videos are saved again
+- Muse now shows a finished video in the chat as a card (a preview with "0:10") and only plays it after the card is
+  clicked. TubeCLI looked for a video player in the reply, so it reported "Muse did not make a video: Video duration:
+  0:10" — or ran out of time — while the clip had been made. It now opens the card, takes the video from Muse's
+  player (or uses Muse's own "Save" when that fails) and saves it. Muse's animated avatar is never taken for a clip.
+- The Muse video API waits up to 10 minutes when the caller gives no timeout. Automatic videos keep their 3 minutes
+  per clip.
+- The Muse image API can save the image to a file: pass `output_path` and it writes `data/images/muse/<name>.jpg` and
+  returns its path instead of a long base64 string.
+- A Muse account that says video "isn't available for this account in your country or region" is recognised as
+  blocked, so clips go to another account.
+
+## 2026.08.09.254 — 2026-12-11
+
+### Use ixBrowser (and other antidetect browsers) as TubeCLI browser profiles
+- A browser profile can now belong to an external antidetect browser. Its `config.json` carries an `external` recipe
+  that a provider extension writes — the new Market extension **ixBrowser** syncs every ixBrowser profile this way,
+  as `ix_<name>_<id>`. TubeCLI opens the profile through that browser's Local API on this machine and controls it over
+  CDP, so the Flow live view, Flow scripts (attached or test runs), agent browsing and scheduled routines work on it
+  like on a ShardX or BAS profile. The other browser keeps its own fingerprint, proxy and cookies.
+- TubeCLI closes the profile when the run ends or on Stop only when TubeCLI opened it; a window the user opened
+  stays open. Opening fails at once, with the reason, when the other browser is not running or its Local API is off.
+- The profile list reports `engine_family` = the provider and an `external` block (label, id, real name, group); the
+  Flow profile card shows them. Recipes may only call 127.0.0.1 / localhost.
+
+## 2026.08.09.253 — 2026-12-05
+
+### Connect a Mac that has no developer tools or Python 3.10
+- The one-line "Connect my computer" command for macOS now runs a small bootstrap (`client/connect.sh`). On a Mac
+  without Apple's Command Line Tools, `python3` and `git` only open Apple's install dialog, and the command used to
+  stop there. The bootstrap opens that installer and waits for it, then finds a Python 3.10 or newer — or downloads
+  Python 3.12 into `~/.tubecli/python`, with no admin password and no Homebrew — and starts the connector with it.
+- The installer (`install.sh`) runs pip with the Python 3.10+ it found instead of `python3`, which is Apple's 3.9 on a
+  Mac and 3.8 on Ubuntu 20.04; both refused TubeCLI and the install stopped.
+
+## 2026.08.09.252 — 2026-11-29
+
+### Task Board: duplicates are found by topic, not by look-alike titles
+- Closing duplicate video tasks now treats two tasks as the same topic only when they share the keyword-bank topic, the
+  original search keyword, the same Bible passage, an identical title, or the run itself said it was already made.
+  Titles that only look alike ("Protein ab 60: …" and "Ballaststoffe ab 60: …") are no longer copies, and "ab 60" is no
+  longer read as a Bible reference.
+- A copy that is already published is only labelled `DUPLICATE_OF #n`, never closed. A dry run lists what would close.
+
+### Niche check: blocked terms
+- A blocked term stops a script only when it appears, as a whole word and in any case, in the title or the opening. The
+  rest of the script is scored by the niche model, which is now told the topics the channel avoids and judges by meaning
+  — a market in a Bible story no longer blocks the video.
+
+### Agents: who paused them, and the "Channel not verified" box
+- Pausing an agent takes a reason, and turning its schedule off records who did it and why. The auto-publish status of
+  the agent shows who paused it, when and why, and why its next video will not be published.
+- Once the channel owner unticks "Channel not verified", a failed upload of a long video no longer ticks it again; the
+  task only warns.
+
+## 2026.08.09.251 — 2026-11-28
+
+### Task Board: the review column only holds work worth reviewing
+- An automatic video run that made nothing — sources off the niche, a topic already made or resting, "Nothing was
+  rendered or published", or a Publish step that was blocked with no video file — now ends as **failed** with that
+  reason, instead of waiting in review. Retry still works. A run that has a video but could not publish stays in review
+  so you can publish it by hand.
+- When an agent only answers in words and the answer is a refusal ("…but I could not upload it") or asks you for
+  something ("connect Google Drive first"), the task fails with the agent's words; asking for something adds the label
+  `NEEDS_INPUT`.
+- Tasks carry labels an agent or a connector can filter on: `PUBLISH_UNVERIFIED`, `NEEDS_INPUT`, `UNPRODUCTIVE`,
+  `DUPLICATE_OF #n`.
+- New clean-up calls, each with `dry_run` to list first: close the tasks in review that made nothing
+  (`POST /api/v1/codex/bulk/close-unproductive`), and label and close copies of a topic another task already covers
+  (`POST /api/v1/codex/bulk/close-duplicates` — a copy that already has a video is only labelled unless you ask, and a
+  published video is never the copy). Closing is cancelling: nothing is deleted.
+- A task that says "Published" with a help link instead of a video link can find its real video
+  (`POST /api/v1/codex/tasks/{id}/resolve-publish`, or `/api/v1/codex/bulk/resolve-publish` for all of them): the
+  channel's videos through the YouTube API, then a public search that must match the title, the channel and the upload
+  day. The link found is written on the task and "accept published" then takes it; otherwise the task is labelled
+  `PUBLISH_UNVERIFIED`. No browser is opened.
+- `PUT /api/v1/codex/tasks/{id}/published` records a video you published yourself (as the POST does), and counts it
+  toward the channel's daily limit.
+- Codex and the Claude connector can cancel a task in review or failed that has no video and published nothing without
+  asking you first. A task with a video still needs your approval.
+- After a YouTube Studio upload, finding the new video to attach its thumbnail never worked; it does now.
+
+### Browser engines
+- Engine downloads (and the engine list) failed with "'Urllib3PercentREOverride' object has no attribute 'sub'" after
+  yt-dlp had updated itself in the running server. TubeCLI now repairs this before downloading, so servers stuck on an
+  old ShardX engine get the new one.
+- The engine list now includes every ShardX engine already installed on the server, so a profile can use one of them
+  when downloading the newest one fails.
+- A proxy written the way providers give it (`host:port:user:pass`, also behind `http://` or `socks5://`) is saved in
+  the form the browser understands, instead of the browser refusing to start.
+
 ## 2026.08.09.250 — 2026-11-24
 
 ### Keychain: groups, a proxy per account, and pasting many accounts

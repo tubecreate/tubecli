@@ -671,8 +671,13 @@ ok(all(M._REGION_RE.search(t) for t in (
     "Muse did not make a video: The video generator is still region-blocked, so this shot is queued as #216.",
     "Video generation is still region-blocked, so this is queued as #220.",
     "Sorry, video generation is blocked in this region.",
-    "video generation isn't available in your region")) and not M._REGION_RE.search("Muse did not finish within 600 s."),
-   "«region-blocked» / «blocked in this region» cũng là chặn khu vực; timeout thì không")
+    "video generation isn't available in your region",
+    # 11/12/2026: chèn «for this account»
+    "Video generation still isn't available for this account in your country or region, so I can't make this 10-second shot either.",
+    "Video generation isn't available in your country or region. I can make a still image of the glass cube box instead"))
+   and not M._REGION_RE.search("Muse did not finish within 600 s.")
+   and not M._REGION_RE.search("This style is available for free users in the app."),
+   "«region-blocked» / «blocked in this region» / «available for this account in your country» là chặn khu vực; timeout thì không")
 calls_m.clear()
 M._LAST_USED.update({"chayagent": 1.0, "muse2": 9.0})
 M.generate_video_clip("clip 2", str(TMP / "vd_region"), [], "16:9")

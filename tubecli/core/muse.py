@@ -1463,7 +1463,10 @@ _TRANSIENT_RE = re.compile(r"gặp vấn đề|vui lòng thử lại|đã xảy 
 # «video generation isn't available in your region» / «… không khả dụng ở khu vực của bạn» — xem _region_until (cờ tới 0 giờ hôm sau).
 # 20/10/2026: Muse đổi cách nói — «The video generator is still region-blocked, so this shot is queued as #216» / «Video
 # generation is still region-blocked» → không khớp, hồ sơ không bị cờ, pool cứ giao clip cho nó (Ascend ep 818 hỏng 4/7 cảnh).
-_REGION_RE = re.compile(r"\b(?:available|supported|offered|unavailable)\s+in\s+(?:your|this)\s+(?:region|country|area|location)\b"
+# 11/12/2026: «Video generation still isn't available for this account in your country or region» — có chèn «for this
+# account» giữa «available» và «in your…» → cho phép tối đa 4 chữ chen giữa.
+_REGION_RE = re.compile(r"\b(?:available|supported|offered|unavailable)(?:\s+\w+){0,4}?\s+in\s+(?:your|this)\s+"
+                        r"(?:region|country|area|location)\b"
                         r"|\b(?:region|geo|country)[-\s]?(?:blocked|locked|restricted)\b"
                         r"|\bblocked\s+(?:in|for)\s+(?:your|this)\s+(?:region|country|area|location)\b"
                         r"|(?:ở|tại|trong)\s+(?:khu vực|quốc gia|vùng)\s+của bạn", re.I)

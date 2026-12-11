@@ -2451,7 +2451,10 @@ def _step_fit(state: Dict, options: Dict) -> None:
         say("fit", "running", "no script to check")
         return
     title = str(state.get("title") or "")
-    r = N.niche_gate(state["agent"], f"TITLE: {title}\n{script}", kind="title and script", cfg=cfg)
+    # Từ cấm chỉ soi tiêu đề + đoạn mở đầu; thân bài model chấm theo nghĩa (28/11/2026 — «markets» trong cảnh chợ thời
+    # Kinh Thánh từng chặn cả kịch bản).
+    r = N.niche_gate(state["agent"], f"TITLE: {title}\n{script}", kind="title and script", cfg=cfg,
+                     deny_text=f"{title}\n{N.opening(script)}")
     _checkpoint_merge(state, {"niche_check": {"score": r["score"], "pass": r["pass"], "reason": r["reason"]}})
     _task_meta(state.get("task_id"), niche_score=r["score"] if r["score"] is not None else None,
                niche_reason=r["reason"][:200] or None)
@@ -2483,8 +2486,10 @@ def _held_result(state: Dict, hold: "NicheHold") -> str:
     if rej:
         lines.append(f"- **Rejected sources** ({len(rej)}):")
         lines += [f"  - {r}" for r in rej[:10]]
+    # Lượt video tự động / dựng giờ HỎNG khi dừng ở đây (board_triage.result_hook, 28/11/2026) — Accept chỉ còn ở
+    # task kịch bản chờ duyệt.
     lines.append("- **Nothing was rendered or published.** Fix the agent's niche settings or its sources, then Retry "
-                 "— or Accept if this video belongs on the channel after all.")
+                 "— or, for a script waiting for your review, Accept if this video belongs on the channel after all.")
     for w in state.get("warnings") or []:
         lines.append(f"- ⚠️ {w}")
     return "\n".join(lines)
@@ -8668,14 +8673,20 @@ def _attach_thumbnail_after_script(state: Dict, options: Dict, title: str) -> No
         if state["_cancelled"]():
             raise _cancel_exc()
         try:
-            rows = vm.list_videos(channel["id"], token, max_results=10) or []
+            res = vm.list_videos(channel["id"], token, max_results=10) or []
+            # list_videos trả {videos: [...], next_page_token} — duyệt thẳng dict là duyệt KHOÁ, không bao giờ khớp
+            # (thumbnail sau đường script chưa từng gắn được; sửa 28/11/2026).
+            rows = (res.get("videos") if isinstance(res, dict) else res) or []
         except Exception as e:
             logger.info(f"[ContentVideo] list_videos: {e}")
             rows = []
         for r in rows:
             d = r.to_dict() if hasattr(r, "to_dict") else (r if isinstance(r, dict) else {})
             t = " ".join(str(d.get("title") or "").casefold().split())
-            if t == want or (want and (want in t or t in want)):
+            # So như board_triage (28/11/2026): «t in want» cũ nhận cả video tên ngắn nằm trong tiêu đề mới («Faith»)
+            # — giờ vòng này chạy thật (sửa list_videos ở trên) nên nhận nhầm là ghi nhầm id video vào task.
+            from .board_triage import _same_title
+            if t and _same_title(t, want):
                 vid = str(d.get("id") or d.get("video_id") or "")
                 break
         if vid:
@@ -8741,9 +8752,14 @@ def _pause_autopublish(state: Dict, options: Dict, secs: float, mark_agent: bool
         AP.pause_for_length(aid, secs, str(options.get("preset") or getattr(agent, "content_video_preset", "") or ""),
                             capped=bool(state.get("words_capped")))
         if mark_agent:
-            from tubecli.core.agent import agent_manager
+            # Chủ kênh đã BỎ tick «Channel not verified» (28/11/2026, contabo): không tự bật lại sau lưng họ — chỉ báo.
+            cleared = AP.unverified_cleared(aid) if hasattr(AP, "unverified_cleared") else {}
+            if cleared:
+                state["unverified_kept_off"] = cleared
+            else:
+                from tubecli.core.agent import agent_manager
 
-            agent_manager.update(aid, publish_unverified=True)
+                agent_manager.update(aid, publish_unverified=True)
         return True
     except Exception as e:          # noqa: BLE001 — chỉ là phanh; hỏng thì cảnh báo vẫn nói đủ
         logger.warning(f"[ContentVideo] could not pause auto-publish for {aid}: {e}")
@@ -8845,7 +8861,13 @@ def _step_publish(state: Dict, options: Dict) -> None:
         if secs > UNVERIFIED_MAX_SEC and not options.get("publish_unverified"):
             # Nhiều khả năng nhất: kênh chưa xác minh số điện thoại. Task tự đăng ⇒ bật cờ + dừng cò súng, kẻo lượt
             # thu thập sau dựng lại nguyên video dài rồi lại hỏng y như vậy.
-            if _pause_autopublish(state, options, secs, mark_agent=True):
+            paused = _pause_autopublish(state, options, secs, mark_agent=True)
+            if paused and state.get("unverified_kept_off"):
+                state["warnings"].append(
+                    f"The video is {_mmss(secs)} long and the upload failed. The channel owner unticked “Channel not "
+                    f"verified”, so it was NOT ticked again — if YouTube still limits this channel to 15 minutes, verify "
+                    f"it at {VERIFY_URL}; otherwise publish this video by hand and look at the upload error above.")
+            elif paused:
                 state["warnings"].append(
                     f"The video is {_mmss(secs)} long — YouTube rejects videos over 15 minutes from channels that are "
                     f"not phone-verified, so this agent's channel is now marked “not verified” and its next auto videos "
