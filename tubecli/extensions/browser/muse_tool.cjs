@@ -115,8 +115,55 @@ async function status(ctx) {
 
 // Tình trạng lượt trả lời của tin người dùng vừa gửi (tin người dùng cuối cùng không có trong `seen`):
 // mọi tin của trợ lý đứng SAU nó trong DOM. Muse tách một lượt thành nhiều ô (chữ, rồi ảnh) cùng data-message-turn-id.
-function turnState(page, seen, minEdge) {
+// ── giao diện video mới của Muse (11/12/2026, linux-ts2) ────────────────────────────────────────────────────────
+// Ô video trong khung chat giờ chỉ là một THẺ (ảnh xem trước + nhãn «0:10», chữ ẩn «Video duration: 0:10») — KHÔNG có
+// <video> cho tới khi bấm vào thẻ: bấm mới mở trình xem toàn màn hình (thư viện ảnh/video của chat, nút «…» › «Save»)
+// và <video> phát ở đó. Bản cũ chỉ tìm <video> trong ô trả lời ⇒ thấy chữ «Video duration: 0:10 0:10» mà không thấy
+// video ⇒ chờ hết ân hạn 4 phút rồi báo «Muse did not make a video» (hay quá 180 s ⇒ «did not finish»).
+// Ảnh đại diện động của Muse cũng là <video> (blob 480×480, ~5 s, loop, data-hatch-media-owner="avatar-layer") — luôn bỏ.
+// Hàm trang gắn MỘT lần vào window (page.evaluate không mang theo hàm phụ được).
+async function ensureHelpers(page) {
+  await page.evaluate((sel) => {
+    if (window.__tubecliMuse) return;
+    const DUR = /^\d{1,2}:\d{2}$/;
+    const LABEL = /video duration|thời lượng video|duración del video|durée de la vidéo|videodauer|duração do vídeo|動画の長さ|视频时长|視訊長度|影片長度|동영상 길이|длительность видео|video süresi/i;
+    const isAvatar = (v) => v.getAttribute('data-hatch-media-owner') === 'avatar-layer'
+      || !!v.closest('[data-hatch-avatar-interaction],[data-hatch-avatar-slot],[data-hatch-status-sidebar-avatar]');
+    const srcOf = (v) => v.currentSrc || v.src || (v.closest('[data-hatch-video-wrapper]') || { getAttribute: () => '' }).getAttribute('data-hatch-video-src') || '';
+    // Thẻ video kiểu mới trong một ô trả lời: phần tử lá ghi đúng «m:ss», hay nhãn «Video duration…» → leo lên khối đủ
+    // lớn (≥ 120×80) làm thẻ. Thẻ đã có <video> thật (kiểu cũ) thì để đường cũ lo; ô giọng đọc («0:00») không tính.
+    const cards = (root) => {
+      const out = [];
+      for (const el of root.querySelectorAll('*')) {
+        if (sel.audio && el.closest(sel.audio)) continue;
+        const leaf = el.children.length === 0 ? (el.textContent || '').trim() : '';
+        const lab = el.getAttribute('aria-label') || '';
+        if (!DUR.test(leaf) && !LABEL.test(lab) && !LABEL.test(leaf)) continue;
+        let c = el;
+        for (let k = 0; k < 8 && c && c !== root; k++) {
+          const r = c.getBoundingClientRect();
+          if (r.width >= 120 && r.height >= 80) break;
+          c = c.parentElement;
+        }
+        if (!c || c === root || out.includes(c)) continue;
+        // Thẻ thật gần như không có chữ ngoài nhãn thời lượng; một đoạn văn có «0:10» thì không phải thẻ.
+        const rest = (c.innerText || '').replace(new RegExp(LABEL.source, 'gi'), '').replace(/\d{1,2}:\d{2}/g, '')
+          .replace(/[\s:·.,()-]+/g, '');
+        if (rest.length > 24) continue;
+        if ([...c.querySelectorAll('video')].some((v) => !isAvatar(v) && /^(blob:|https?:)/.test(srcOf(v)))) continue;
+        if (out.some((o) => o.contains(c) || c.contains(o))) continue;
+        out.push(c);
+      }
+      return out;
+    };
+    window.__tubecliMuse = { isAvatar, srcOf, cards };
+  }, SEL);
+}
+
+async function turnState(page, seen, minEdge) {
+  await ensureHelpers(page).catch(() => {});
   return page.evaluate(({ seen, sel, minEdge }) => {
+    const H = window.__tubecliMuse || { isAvatar: () => false, cards: () => [] };
     const items = [...document.querySelectorAll(sel.message)];
     const mine = items.filter((e) => e.getAttribute('data-message-role') === 'user'
       && !seen.includes(e.getAttribute('data-message-id'))).pop();
@@ -136,12 +183,15 @@ function turnState(page, seen, minEdge) {
         imgs.push(i.naturalWidth + 'x' + i.naturalHeight);
       }
       for (const v of e.querySelectorAll(sel.video)) {
+        if (H.isAvatar(v)) continue;
         const src = v.currentSrc || v.src || (v.closest('[data-hatch-video-wrapper]') || {}).getAttribute?.('data-hatch-video-src') || '';
         if (!/^(blob:|https?:)/.test(src)) continue;
         // readyState < 1: chưa đọc được metadata (độ dài/kích thước) — còn đang tải.
         if (v.readyState < 1 || !(v.duration > 0)) { pending = true; continue; }
         vids.push(v.videoWidth + 'x' + v.videoHeight + '@' + Math.round(v.duration));
       }
+      // Thẻ video kiểu mới (chưa có <video>): đã là video xong — saveVideos bấm mở rồi tải.
+      for (const c of H.cards(e)) vids.push('card:' + ((c.innerText || '').trim().match(/\d{1,2}:\d{2}/) || ['?'])[0]);
     }
     const err = document.querySelector(sel.error);
     return {
@@ -285,8 +335,130 @@ async function saveAudios(page, seen, dir, maxAudios) {
   return saved;
 }
 
+// Một thẻ video kiểu mới → {ok, mime, b64, width, height, duration} (blob của <video> trong trình xem) hoặc
+// {ok, file, bytes, …} (tải bằng «…» › «Save» khi blob không fetch được — vd. MediaSource), hay {ok:false, error}.
+const VIEWER_WAIT_MS = 25000;
+const SAVE_LABEL = /^(save|download|lưu|tải xuống|guardar|descargar|speichern|herunterladen|enregistrer|télécharger|salvar|baixar|保存|下载|下載|ダウンロード|저장|다운로드|сохранить|скачать|kaydet|indir)$/i;
+const MORE_LABEL = /more|options|thêm|tùy chọn|más|opciones|mehr|plus|mais|その他|更多|更多選項|더보기|ещё|daha/i;
+
+async function closeViewer(page) {
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Escape').catch(() => {});
+  await sleep(300);
+}
+
+async function saveVideoCards(page, seen, dir, maxVideos) {
+  await ensureHelpers(page).catch(() => {});
+  const count = await page.evaluate(({ seen, sel }) => {
+    const H = window.__tubecliMuse;
+    if (!H) return 0;
+    const items = [...document.querySelectorAll(sel.message)];
+    const mine = items.filter((e) => e.getAttribute('data-message-role') === 'user'
+      && !seen.includes(e.getAttribute('data-message-id'))).pop();
+    const asst = items.filter((e) => mine && (mine.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && e.getAttribute('data-message-role') === 'assistant');
+    let k = 0;
+    for (const e of asst) for (const c of H.cards(e)) c.setAttribute('data-tubecli-vcard', String(k++));
+    return k;
+  }, { seen, sel: SEL }).catch(() => 0);
+  const out = [];
+  for (let i = 0; i < Math.min(count, maxVideos); i++) {
+    const card = page.locator(`[data-tubecli-vcard="${i}"]`).first();
+    const label = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 200);
+    // <video> trước khi bấm (ảnh đại diện, video khác đang mở) — cái mới xuất hiện sau khi bấm mới là của thẻ này.
+    const before = await page.evaluate(() => [...document.querySelectorAll('video')]
+      .map((v) => (window.__tubecliMuse ? window.__tubecliMuse.srcOf(v) : (v.currentSrc || v.src || '')))).catch(() => []);
+    await card.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+    await card.click({ timeout: 5000, force: true })
+      .catch(() => card.evaluate((el) => el.click()).catch(() => {}));
+    let got = null;
+    for (let t = 0; t < VIEWER_WAIT_MS / 500 && !got; t++) {
+      await sleep(500);
+      got = await page.evaluate((before) => {
+        const H = window.__tubecliMuse;
+        const vs = [...document.querySelectorAll('video')].filter((v) => !(H && H.isAvatar(v)));
+        const ok = vs.filter((v) => {
+          const s = H ? H.srcOf(v) : (v.currentSrc || v.src || '');
+          return /^(blob:|https?:)/.test(s) && v.readyState >= 1 && v.duration > 0 && !before.includes(s);
+        });
+        ok.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
+        const v = ok[0];
+        if (!v) return null;
+        v.setAttribute('data-tubecli-viewer', '1');
+        return { src: H ? H.srcOf(v) : (v.currentSrc || v.src), width: v.videoWidth, height: v.videoHeight, duration: v.duration };
+      }, before).catch(() => null);
+    }
+    if (!got) {
+      await closeViewer(page);
+      out.push({ ok: false, error: 'the video card did not open a player' });
+      continue;
+    }
+    const blob = await page.evaluate(async (src) => {
+      try {
+        const res = await fetch(src, { credentials: 'include' });
+        const b = new Uint8Array(await res.arrayBuffer());
+        if (!res.ok || b.length < 1024) return { ok: false, error: `fetch gave ${b.length} bytes` };
+        let s = '';
+        for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode.apply(null, b.subarray(k, k + 0x8000));
+        return { ok: true, mime: res.headers.get('content-type') || '', b64: btoa(s) };
+      } catch (e) { return { ok: false, error: String(e) }; }
+    }, got.src).catch((e) => ({ ok: false, error: String(e) }));
+    if (blob.ok) {
+      out.push({ ...blob, width: got.width, height: got.height, duration: got.duration, name: label, via: 'player' });
+      await closeViewer(page);
+      continue;
+    }
+    // Blob không đọc được (MediaSource…) → nút «…» của trình xem › «Save» → bắt file tải về.
+    const file = await saveViaMenu(page, dir).catch(() => null);
+    await closeViewer(page);
+    if (file) {
+      out.push({ ok: true, file, bytes: fs.statSync(file).size, width: got.width, height: got.height,
+        duration: got.duration, name: label, via: 'save' });
+    } else {
+      out.push({ ok: false, error: `the video player gave no file (${blob.error || 'unknown'}) and «Save» did not download one` });
+    }
+  }
+  await page.evaluate(() => document.querySelectorAll('[data-tubecli-vcard],[data-tubecli-viewer]').forEach((e) => {
+    e.removeAttribute('data-tubecli-vcard'); e.removeAttribute('data-tubecli-viewer');
+  })).catch(() => {});
+  return out;
+}
+
+async function saveViaMenu(page, dir) {
+  // Nút «…» của trình xem: nút có nhãn «More / Thêm…», gần <video> đang mở nhất (trình xem phủ toàn trang).
+  const idx = await page.evaluate((src) => {
+    const re = new RegExp(src, 'i');
+    const btns = [...document.querySelectorAll('button[aria-label], [role="button"][aria-label]')]
+      .filter((b) => re.test(b.getAttribute('aria-label') || '') && !b.closest('[data-message-item]'));
+    const v = document.querySelector('[data-tubecli-viewer]');
+    if (!btns.length) return -1;
+    const all = [...document.querySelectorAll('button[aria-label], [role="button"][aria-label]')];
+    const pick = v ? btns.find((b) => {
+      let p = v.parentElement;
+      for (let k = 0; k < 8 && p; k++, p = p.parentElement) if (p.contains(b)) return true;
+      return false;
+    }) || btns[btns.length - 1] : btns[btns.length - 1];
+    return all.indexOf(pick);
+  }, MORE_LABEL.source).catch(() => -1);
+  if (idx < 0) return null;
+  await page.locator('button[aria-label], [role="button"][aria-label]').nth(idx).click({ timeout: 5000, force: true }).catch(() => {});
+  await sleep(600);
+  const item = page.locator('[role="menuitem"], [role="menu"] button, [role="menu"] [role="option"]')
+    .filter({ hasText: SAVE_LABEL });
+  if (!(await item.count().catch(() => 0))) return null;
+  fs.mkdirSync(dir, { recursive: true });
+  const [dl] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    item.first().click({ timeout: 5000, force: true }),
+  ]);
+  const name = dl.suggestedFilename() || 'muse_video.mp4';
+  const file = path.join(dir, `muse_${Date.now().toString(36)}_save${path.extname(name) || '.mp4'}`);
+  await dl.saveAs(file);
+  return file;
+}
+
 // Video Muse làm (image→video / text→video, ~10 s mỗi clip): tải blob qua fetch trong trang, kèm poster.
 async function saveVideos(page, seen, dir, maxVideos) {
+  await ensureHelpers(page).catch(() => {});      // thiếu nó thì ảnh đại diện <video> lọt vào như một clip
   const blobs = await page.evaluate(async ({ seen, sel, maxVideos }) => {
     const items = [...document.querySelectorAll(sel.message)];
     const mine = items.filter((e) => e.getAttribute('data-message-role') === 'user'
@@ -302,8 +474,10 @@ async function saveVideos(page, seen, dir, maxVideos) {
       for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode.apply(null, b.subarray(k, k + 0x8000));
       return { ok: res.ok, mime: res.headers.get('content-type') || '', b64: btoa(s) };
     };
+    const H = window.__tubecliMuse || { isAvatar: () => false };
     for (const e of asst) {
       for (const v of e.querySelectorAll(sel.video)) {
+        if (H.isAvatar(v)) continue;
         const wrap = v.closest('[data-hatch-video-wrapper]');
         const src = v.currentSrc || v.src || (wrap ? wrap.getAttribute('data-hatch-video-src') : '') || '';
         if (!/^(blob:|https?:)/.test(src) || got.has(src)) continue;
@@ -322,11 +496,20 @@ async function saveVideos(page, seen, dir, maxVideos) {
     }
     return out;
   }, { seen, sel: SEL, maxVideos });
+  // Thẻ video kiểu mới: bấm mở trình xem, lấy <video> ở đó (giao diện 11/12/2026).
+  if (blobs.filter((b) => b.ok).length < maxVideos) {
+    for (const b of await saveVideoCards(page, seen, dir, maxVideos - blobs.filter((x) => x.ok).length)) blobs.push(b);
+  }
   const saved = [];
   if (!blobs.length) return saved;
   fs.mkdirSync(dir, { recursive: true });
   const stamp = Date.now().toString(36);
   blobs.forEach((b, i) => {
+    if (b.file) {        // thẻ kiểu mới tải qua «Save»: file đã nằm trên đĩa
+      saved.push({ path: b.file, mime: b.mime || 'video/mp4', bytes: b.bytes, width: b.width, height: b.height,
+        duration: b.duration, name: b.name || '', via: b.via });
+      return;
+    }
     if (!b.ok || !b.b64) { saved.push({ error: b.error || 'download failed' }); return; }
     const buf = Buffer.from(b.b64, 'base64');
     const ext = /webm/.test(b.mime) ? '.webm' : '.mp4';
@@ -514,7 +697,7 @@ async function ask(ctx, req) {
   }
 }
 
-module.exports = { pruneTabs };
+module.exports = { pruneTabs, turnState, saveVideos, ensureHelpers };
 if (require.main === module) (async () => {
   const port = parseInt(arg('cdp', '0'), 10);
   const action = arg('action', 'status');
