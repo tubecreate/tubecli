@@ -2,6 +2,20 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.255 — 2026-12-11
+
+### Muse videos are saved again
+- Muse now shows a finished video in the chat as a card (a preview with "0:10") and only plays it after the card is
+  clicked. TubeCLI looked for a video player in the reply, so it reported "Muse did not make a video: Video duration:
+  0:10" — or ran out of time — while the clip had been made. It now opens the card, takes the video from Muse's
+  player (or uses Muse's own "Save" when that fails) and saves it. Muse's animated avatar is never taken for a clip.
+- The Muse video API waits up to 10 minutes when the caller gives no timeout. Automatic videos keep their 3 minutes
+  per clip.
+- The Muse image API can save the image to a file: pass `output_path` and it writes `data/images/muse/<name>.jpg` and
+  returns its path instead of a long base64 string.
+- A Muse account that says video "isn't available for this account in your country or region" is recognised as
+  blocked, so clips go to another account.
+
 ## 2026.08.09.254 — 2026-12-11
 
 ### Use ixBrowser (and other antidetect browsers) as TubeCLI browser profiles
