@@ -2,6 +2,19 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.254 — 2026-12-11
+
+### Use ixBrowser (and other antidetect browsers) as TubeCLI browser profiles
+- A browser profile can now belong to an external antidetect browser. Its `config.json` carries an `external` recipe
+  that a provider extension writes — the new Market extension **ixBrowser** syncs every ixBrowser profile this way,
+  as `ix_<name>_<id>`. TubeCLI opens the profile through that browser's Local API on this machine and controls it over
+  CDP, so the Flow live view, Flow scripts (attached or test runs), agent browsing and scheduled routines work on it
+  like on a ShardX or BAS profile. The other browser keeps its own fingerprint, proxy and cookies.
+- TubeCLI closes the profile when the run ends or on Stop only when TubeCLI opened it; a window the user opened
+  stays open. Opening fails at once, with the reason, when the other browser is not running or its Local API is off.
+- The profile list reports `engine_family` = the provider and an `external` block (label, id, real name, group); the
+  Flow profile card shows them. Recipes may only call 127.0.0.1 / localhost.
+
 ## 2026.08.09.253 — 2026-12-05
 
 ### Connect a Mac that has no developer tools or Python 3.10
