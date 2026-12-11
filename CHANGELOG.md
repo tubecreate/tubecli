@@ -2,6 +2,14 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.256 — 2026-12-11
+
+### The server no longer freezes while an agent waits for AI
+- "Generate from role" (agent schedule), agent chat, "rewrite article" and "write from today" asked the AI on the
+  server's main loop, so the whole server stopped answering until the AI replied — the cloud showed "The operation
+  was aborted due to timeout" and the machine looked offline. They now ask the AI in the background and the server
+  keeps working. Codex models also work for these buttons now (they refused before).
+
 ## 2026.08.09.255 — 2026-12-11
 
 ### Muse videos are saved again
