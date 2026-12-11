@@ -278,6 +278,10 @@ function trimLaunchLog(text) {
         });
 }
 
+// Trình duyệt ngoài (ixBrowser…): lastLaunchInfo của lượt mở, null với ShardX/BAS.
+const externalBrowser = require('./external_browser.cjs');
+let externalSession = null;
+
 let __fatalEmitted = false;
 function emitFatalAndExit(reason, message, detail, code = 1) {
     // Gửi MỘT lần: nếu vừa emit ở chỗ throw rồi thì handler unhandledRejection sau
@@ -300,6 +304,12 @@ function emitFatalAndExit(reason, message, detail, code = 1) {
 // Định nghĩa ở module-scope (dùng serverRef thay vì server) để test trích được
 // nguyên hàm, và để attachPageListeners/context.on trong IIFE gọi qua closure.
 function onBrowserDeath(kind, detail) {
+    // Trình duyệt ngoài bị đóng từ phía phần mềm kia (người dùng bấm X trong
+    // ixBrowser): sổ phiên phải chết theo, kẻo nút Stop sau này đóng nhầm một
+    // phiên người dùng tự mở lại bằng tay.
+    if (externalSession && storageDirRef) {
+        try { fs.unlinkSync(path.join(storageDirRef, externalBrowser.SESSION_FILE)); } catch (e) {}
+    }
     if (attachMode) {
         // Khung XEM GHEP: browser nay KHONG phai cua ta. Mat ket noi nghia la luot
         // chay cua agent da ket thuc (hoac co nguoi bam dung) — do la ket thuc BINH
@@ -477,8 +487,24 @@ process.on('uncaughtException', (err) => {
     // xong mà node và Chromium của nó vẫn giữ user-data-dir của profile, lần mở sau
     // chết vì SingletonLock. Windows không lộ ra vì taskkill /F không gửi tín hiệu.
     process.on('exit', unpublishCdp);
-    process.once('SIGINT', () => { unpublishCdp(); process.exit(130); });
-    process.once('SIGTERM', () => { unpublishCdp(); process.exit(143); });
+    // Trình duyệt ngoài do TubeCLI mở: đóng qua API của phần mềm kia trước khi
+    // thoát (Linux/macOS dừng bằng SIGTERM). Windows taskkill /F không tới đây —
+    // routes.py đóng hộ sau khi giết node (external_browser.py).
+    const closeExternalThenExit = async (code) => {
+        unpublishCdp();
+        if (externalSession && externalSession.opened_by_tubecli && storageDir) {
+            const ext = externalBrowser.externalOf(storageDir);
+            if (ext) {
+                await Promise.race([
+                    externalBrowser.closeIfOurs(ext, storageDir, { log }),
+                    new Promise((r) => setTimeout(r, 8000)),
+                ]);
+            }
+        }
+        process.exit(code);
+    };
+    process.once('SIGINT', () => { closeExternalThenExit(130); });
+    process.once('SIGTERM', () => { closeExternalThenExit(143); });
 
     log('Launching preview browser using BrowserManager...');
     if (plugin) plugin.setWorkingFolder(path.join(__dirname, 'data'));
@@ -1170,6 +1196,16 @@ process.on('uncaughtException', (err) => {
                 });
                 success = true;
                 log(`Launch successful on attempt ${attempt}`);
+                // Trình duyệt ngoài (ixBrowser…) mở cổng CDP CỦA NÓ, không phải cổng ta ép;
+                // DevToolsActivePort nằm trong thư mục dữ liệu của phần mềm kia nên
+                // publishCdp không đối chiếu được — cổng do chính API của nó trả là trọng tài.
+                const li = browserManager.lastLaunchInfo || {};
+                if (li.engine === 'external' && li.cdp_port) {
+                    externalSession = li;
+                    cdpPort = li.cdp_port;
+                    log(`Trình duyệt ngoài ${li.provider_label} (hồ sơ ${li.external_id}) — CDP ${li.cdp_address}`
+                        + (li.opened_by_tubecli ? ', TubeCLI mở nên sẽ đóng khi dừng.' : ', đang mở sẵn nên giữ nguyên khi dừng.'));
+                }
                 publishCdp();                       // không await: khung phải stream ngay
             } catch (e) {
                 lastError = e;
@@ -1354,7 +1390,9 @@ process.on('uncaughtException', (err) => {
         await switchToPage(np);
     });
 
-    if (!attachMode) {
+    // Trình duyệt ngoài là CỬA SỔ THẬT người dùng nhìn thấy: ép viewport làm trang
+    // trong cửa sổ đó co/lệch khỏi khung. Để nguyên kích thước của nó.
+    if (!attachMode && !externalSession) {
         try {
             await page.setViewportSize({ width: 1280, height: 800 });
         } catch (e) {

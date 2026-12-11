@@ -30,6 +30,9 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import { createRequire } from 'module';
 
+// CommonJS dùng chung với preview_server.cjs / script_runner.js.
+const externalBrowser = createRequire(import.meta.url)('./external_browser.cjs');
+
 // Tên miền Google cho --host-resolver-rules khi máy ở Trung Quốc không tới được Google (xem launch ShardX).
 export const GOOGLE_HOSTS = ['google.com', '*.google.com', 'google.com.hk', '*.google.com.hk'];
 
@@ -1105,6 +1108,8 @@ export class BrowserManager {
 
     async getFingerprint(profileName, options = {}) {
         const profilePath = await this.ensureProfile(profileName);
+        // Trình duyệt ngoài tự giữ vân tay — không xin vân tay BAS/ShardX cho nó.
+        if (externalBrowser.externalOf(profilePath)) return null;
         const fingerprintPath = path.join(profilePath, 'fingerprint_saved.json');
         const legacyFingerprintPath = path.join(profilePath, 'fingerprint.json');
         const configPath = path.join(profilePath, 'config.json');
@@ -1640,7 +1645,36 @@ export class BrowserManager {
         }
     }
 
+    // Hồ sơ của trình duyệt NGOÀI (ixBrowser…): phần mềm kia tự lo vân tay, proxy,
+    // cookie. Ta chỉ mở qua API cục bộ của nó rồi gắn CDP — đi trước mọi bước của
+    // ShardX/BAS (khoá dịch vụ, khoá Singleton, proxy, ghim nhân). null = hồ sơ thường.
+    async _launchExternal(profileName, options = {}) {
+        const extDir = path.resolve(this.baseDir, profileName);
+        const external = externalBrowser.externalOf(extDir);
+        if (!external) return null;
+        if (options.isolate) {
+            throw new Error(`Hồ sơ ${external.label || external.provider} không chạy được ở chế độ cô lập mạng.`);
+        }
+        const { chromium } = await import('playwright');
+        const { context, info } = await externalBrowser.connectExternal(chromium, external, extDir,
+            { log: (m) => console.log(m) });
+        this.lastLaunchInfo = {
+            profile: profileName,
+            pin: null,
+            engine: 'external',
+            provider: external.provider,
+            provider_label: external.label || external.provider,
+            external_id: String(external.id),
+            cdp_port: info.port,
+            cdp_address: info.address,
+            opened_by_tubecli: info.openedByUs,
+        };
+        return context;
+    }
+
     async launch(profileName, options = {}) {
+        const externalCtx = await this._launchExternal(profileName, options);   // ixBrowser…
+        if (externalCtx) return externalCtx;
         await this.fetchServiceKey();
         const profilePath = await this.ensureProfile(profileName);
         // Khoá sót của phiên trước làm Chromium bỏ chạy ("Failed to create a

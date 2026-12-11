@@ -1962,8 +1962,28 @@ function resolveShardxExe(browserVersion) {
         }
     }
 
-    if (attached) {
-        // context đã lấy từ CDP của browser live — bỏ qua toàn bộ kill/launch.
+    // ── Trình duyệt NGOÀI (ixBrowser…): hồ sơ giữ chỗ có khối `external` trong
+    // config.json. Mở qua API cục bộ của phần mềm kia rồi gắn CDP; context.close()
+    // đã được thay để ngắt CDP + đóng hồ sơ nếu chính lượt này mở nó.
+    let externalRun = null;
+    if (!attached && storageDir) {
+        const externalBrowser = require(path.resolve(__dirname, '..', '..', 'browser', 'external_browser.cjs'));
+        const ext = externalBrowser.externalOf(storageDir);
+        if (ext) {
+            try {
+                externalRun = await externalBrowser.connectExternal(chromium, ext, storageDir, { log });
+                context = externalRun.context;
+                log(`✅ ${ext.label || ext.provider}: chạy script trên hồ sơ ${ext.id}`
+                    + (externalRun.info.openedByUs ? ' (đóng khi xong).' : ' (đang mở sẵn — giữ nguyên khi xong).'));
+            } catch (e) {
+                log('❌ ' + String(e.message).split('\n')[0]);
+                process.exit(1);
+            }
+        }
+    }
+
+    if (attached || externalRun) {
+        // context đã lấy từ CDP (browser live hoặc trình duyệt ngoài) — bỏ qua launch.
     } else if (engine === 'bablosoft') {
         log('Launching with Security Browser engine (fingerprint)...');
         const originalCwd = process.cwd();
@@ -2505,7 +2525,8 @@ function resolveShardxExe(browserVersion) {
 
     // Save cookies back to profile (for Playwright mode).
     // Attach: KHÔNG ghi — session live do preview_server sở hữu, ghi đè sẽ race.
-    if (!attached && storageDir && engine !== 'bablosoft') {
+    // Trình duyệt ngoài tự giữ cookie của nó — cookies.json ở thư mục giữ chỗ vô dụng.
+    if (!attached && !externalRun && storageDir && engine !== 'bablosoft') {
         try {
             const updatedCookies = await context.cookies();
             if (updatedCookies.length > 0) {

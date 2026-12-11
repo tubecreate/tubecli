@@ -41,6 +41,23 @@ from pathlib import Path
 # preventing route registration when these packages aren't installed.
 
 from .profile_manager import list_profiles, create_profile, get_profile, update_profile, delete_profile, get_fingerprint, reset_fingerprint, refresh_fingerprint
+# Trình duyệt ngoài (ixBrowser…). Bản vá nóng chỉ mang routes.py mà thiếu module này
+# thì lùi về "không có hồ sơ ngoài nào" thay vì làm cả extension không nạp được.
+try:
+    from . import external_browser as _external
+except ImportError:  # pragma: no cover
+    class _external:  # type: ignore
+        @staticmethod
+        def external_of(_config):
+            return None
+
+        @staticmethod
+        def close_if_ours(_d, *_a, **_k):
+            return False
+
+        @staticmethod
+        def probe(_ext, timeout=1.5):
+            return None
 
 router = APIRouter(prefix="/api/v1/browser", tags=["browser"])
 
@@ -130,7 +147,7 @@ async def api_list_profiles(request: Request):
         try:
             ctx = await asyncio.to_thread(sx.engine_context)
             for p in profiles:
-                if isinstance(p, dict):
+                if isinstance(p, dict) and not p.get("external"):
                     p.update(sx.profile_engine_info(p.get("browser_version"), ctx))
         except Exception as e:
             print(f"[browser] engine info for profile list failed: {e}")
@@ -1011,6 +1028,10 @@ def check_launch_blockers(profile_name: str) -> Optional[str]:
     from . import shardx_runtime as sx
 
     config = get_profile(profile_name) or {}
+    # Hồ sơ của trình duyệt ngoài (ixBrowser…) không chạy nhân nào của ta: không
+    # có gì để chặn ở đây. Kiểm API cục bộ của nó nằm ở launch_refusal (có gọi mạng).
+    if _external.external_of(config):
+        return None
     version = str(config.get("browser_version") or "")
 
     shardx_ver = shardx_pin(version)
@@ -1131,12 +1152,42 @@ def _refresh_kho_proxy(profile_name) -> None:
         print(f"[proxy-kho] {profile_name}: không làm mới được proxy từ kho: {e}")
 
 
+def _close_external_if_ours(profile_name: str) -> bool:
+    """Đóng hồ sơ trình duyệt ngoài nếu TubeCLI mở nó (external_session.json)."""
+    try:
+        from .profile_manager import PROFILES_DIR
+        d = os.path.join(PROFILES_DIR, str(profile_name))
+        if not os.path.isdir(d):
+            return False
+        return _external.close_if_ours(d)
+    except Exception as e:
+        print(f"[browser] close external profile {profile_name} failed: {e}")
+        return False
+
+
 def launch_refusal(profile_name: str) -> Optional[dict]:
     """Cùng một lời từ chối cho MỌI đường mở: /launch, live view, và lịch chạy.
 
     Trước đây chỉ /launch biết diễn giải mã chặn, nên lượt theo lịch cứ spawn rồi
     ghi "running" cho một tiến trình chết sau một giây.
     """
+    # Trình duyệt ngoài: hỏi API cục bộ (127.0.0.1, vài trăm ms) để nói ngay
+    # "ixBrowser chưa mở / chưa bật Local API" thay vì để tiến trình spawn rồi chết.
+    try:
+        from .profile_manager import get_profile
+        ext = _external.external_of(get_profile(profile_name) or {})
+    except Exception:
+        ext = None
+    if ext:
+        why = _external.probe(ext, timeout=1.5)
+        if not why:
+            return None
+        return {
+            "code": "EXTERNAL_UNREACHABLE",
+            "profile": str(profile_name),
+            "provider": ext.get("provider"),
+            "message": why,
+        }
     _refresh_kho_proxy(profile_name)
     code = check_launch_blockers(profile_name)
     if not code:
@@ -1311,6 +1362,11 @@ async def api_stop_browser(req: StopRequest):
 
     # 2. Stop preview browser process
     if stop_preview_for_profile(req.profile):
+        stopped = True
+
+    # 3. Trình duyệt ngoài (ixBrowser…): giết node không đóng được cửa sổ của phần
+    #    mềm kia — đóng qua API của nó, CHỈ khi TubeCLI là bên đã mở.
+    if await asyncio.to_thread(_close_external_if_ours, req.profile):
         stopped = True
             
     # Dọn phần hệ điều hành còn giữ: chrome mồ côi từ phiên trước, node preview
@@ -3446,6 +3502,9 @@ async def stop_preview(request: Request):
                         pass
         except Exception:
             pass
+        prof = info.get("profile")
+        if prof:
+            await asyncio.to_thread(_close_external_if_ours, prof)
         return {"status": "stopped"}
     return {"status": "not_found"}
 

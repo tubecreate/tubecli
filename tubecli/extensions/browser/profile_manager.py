@@ -281,6 +281,17 @@ def detect_logins(name: str) -> List[str]:
     return result
 
 
+def _external_engine_info(config: Dict[str, Any]):
+    try:
+        from .external_browser import engine_info
+    except ImportError:  # chạy như module rời (test cũ import trực tiếp file này)
+        from external_browser import engine_info  # type: ignore
+    try:
+        return engine_info(config)
+    except Exception:
+        return None
+
+
 def list_profiles() -> List[Dict[str, Any]]:
     """List all browser profiles with metadata."""
     ensure_profiles_dir()
@@ -309,6 +320,11 @@ def list_profiles() -> List[Dict[str, Any]]:
                 "discord_account": config.get("discord_account", None),
                 "telegram_account": config.get("telegram_account", None),
             })
+            # Hồ sơ giữ chỗ của trình duyệt ngoài (ixBrowser…): nhân = nhà cung cấp.
+            # routes.api_list_profiles KHÔNG được đè lại bằng sx.profile_engine_info.
+            ext_info = _external_engine_info(config)
+            if ext_info:
+                profiles[-1].update(ext_info)
     # Sort newest first
     profiles.sort(key=lambda p: p.get("created_at", ""), reverse=True)
     return profiles
