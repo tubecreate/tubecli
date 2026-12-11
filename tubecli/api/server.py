@@ -3677,12 +3677,15 @@ async def generate_agent_routine_endpoint(agent_id: str):
     tay được như cũ sau đó. _seed_agent_routine đã bọc kín lỗi + có fallback nên
     endpoint không bao giờ vỡ vì LLM.
     """
+    import asyncio
     from tubecli.core.agent import agent_manager
     agent = agent_manager.get(agent_id)
     if not agent:
         raise HTTPException(404, f"Agent {agent_id} not found")
 
-    routine_map = _seed_agent_routine(agent_id)
+    # Gọi AI ở luồng riêng: 11/12/2026 máy «ban vinh» bấm nút này, _call_llm (kèm failover) chạy ngay trên
+    # vòng sự kiện ⇒ cả server đứng tới khi AI trả, mọi lệnh khác (và cloud) báo timeout / máy offline.
+    routine_map = await asyncio.to_thread(_seed_agent_routine, agent_id)
     if routine_map is None:
         # Chỉ xảy ra nếu agent biến mất giữa chừng — trả default trung thực.
         routine_map = _default_daily_routine()
@@ -4231,7 +4234,9 @@ Return only the Markdown article — no preamble from you."""
     ]
     
     try:
-        raw_response = AgentBrain._call_llm(agent.to_dict(), messages, temperature=0.7)
+        import asyncio
+        # Luồng riêng: gọi AI đồng bộ trên vòng sự kiện làm đứng cả server (11/12/2026).
+        raw_response = await asyncio.to_thread(AgentBrain._call_llm, agent.to_dict(), messages, temperature=0.7)
         return {"status": "success", "content": raw_response}
     except Exception as e:
         raise HTTPException(500, f"Lỗi khi gọi AI viết lại bài: {str(e)}")
@@ -4340,7 +4345,9 @@ Return only the Markdown article — no preamble from you."""
     ]
     
     try:
-        raw_response = AgentBrain._call_llm(agent.to_dict(), messages, temperature=0.7)
+        import asyncio
+        # Luồng riêng: gọi AI đồng bộ trên vòng sự kiện làm đứng cả server (11/12/2026).
+        raw_response = await asyncio.to_thread(AgentBrain._call_llm, agent.to_dict(), messages, temperature=0.7)
         return {"status": "success", "content": raw_response}
     except Exception as e:
         raise HTTPException(500, f"Lỗi khi gọi AI tổng hợp bài viết: {str(e)}")
@@ -4660,7 +4667,11 @@ async def agent_chat(agent_id: str, req: ChatRequest):
         skills = [s.to_dict() for s in all_skills]  # allow all if not restricted
 
     # Call brain
-    brain_result = AgentBrain.chat(
+    # Luồng riêng: AgentBrain.chat gọi AI đồng bộ — chạy thẳng trên vòng sự kiện thì mỗi câu chat làm đứng
+    # cả server tới khi AI trả (cloud/tunnel báo timeout, máy «offline»). 11/12/2026.
+    import asyncio
+    brain_result = await asyncio.to_thread(
+        AgentBrain.chat,
         message=req.message,
         agent=agent_dict,
         skills=skills,
