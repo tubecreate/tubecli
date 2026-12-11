@@ -279,7 +279,13 @@ function trimLaunchLog(text) {
 }
 
 // Trình duyệt ngoài (ixBrowser…): lastLaunchInfo của lượt mở, null với ShardX/BAS.
-const externalBrowser = require('./external_browser.cjs');
+// Hot-patch có thể mang file này tới máy lõi cũ chưa có module → bản rỗng.
+let externalBrowser;
+try {
+    externalBrowser = require('./external_browser.cjs');
+} catch (e) {
+    externalBrowser = { externalOf: () => null, closeIfOurs: async () => false, SESSION_FILE: 'external_session.json' };
+}
 let externalSession = null;
 
 let __fatalEmitted = false;

@@ -30,8 +30,15 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import { createRequire } from 'module';
 
-// CommonJS dùng chung với preview_server.cjs / script_runner.js.
-const externalBrowser = createRequire(import.meta.url)('./external_browser.cjs');
+// CommonJS dùng chung với preview_server.cjs / script_runner.js. File này cũng đi qua
+// hot-patch (cloud public/patch) tới máy lõi cũ CHƯA có module — thiếu thì coi như
+// không có hồ sơ ngoài nào, đừng làm chết cả trình duyệt.
+let externalBrowser;
+try {
+    externalBrowser = createRequire(import.meta.url)('./external_browser.cjs');
+} catch (e) {
+    externalBrowser = { externalOf: () => null };
+}
 
 // Tên miền Google cho --host-resolver-rules khi máy ở Trung Quốc không tới được Google (xem launch ShardX).
 export const GOOGLE_HOSTS = ['google.com', '*.google.com', 'google.com.hk', '*.google.com.hk'];

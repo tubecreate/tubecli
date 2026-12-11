@@ -1967,8 +1967,10 @@ function resolveShardxExe(browserVersion) {
     // đã được thay để ngắt CDP + đóng hồ sơ nếu chính lượt này mở nó.
     let externalRun = null;
     if (!attached && storageDir) {
-        const externalBrowser = require(path.resolve(__dirname, '..', '..', 'browser', 'external_browser.cjs'));
-        const ext = externalBrowser.externalOf(storageDir);
+        // Hot-patch có thể mang runner này tới máy lõi cũ chưa có module → bỏ qua.
+        let externalBrowser = null;
+        try { externalBrowser = require(path.resolve(__dirname, '..', '..', 'browser', 'external_browser.cjs')); } catch (e) {}
+        const ext = externalBrowser ? externalBrowser.externalOf(storageDir) : null;
         if (ext) {
             try {
                 externalRun = await externalBrowser.connectExternal(chromium, ext, storageDir, { log });
