@@ -2,6 +2,19 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.257 — 2026-12-13
+
+### See each account's YouTube channels, TikTok and Facebook pages in the Keychain
+- The Keychain now keeps a table of which YouTube channels, TikTok accounts and Facebook pages belong to which
+  account, and which Android phones hold them. It reads YouTube channels from Video Manager, the accounts signed in
+  on each phone, and the channels shown in each phone's YouTube app. "Sync channels" in the cloud Keychain tab reads
+  them again; each account shows its channels as chips.
+- A browser profile signed in to a Google account can record the channels that account has (or that it has none):
+  `POST /api/v1/keychain/channels/browser`. These stay until the profile is checked again and are not cleared by
+  "Sync channels", so accounts that are not in Video Manager or on a phone still show their channel.
+- Agents connected through the cloud can ask by channel name, @handle or email which account and phone manage a
+  channel (`keychain_channels`). No passwords or keys are ever in this table.
+
 ## 2026.08.09.256 — 2026-12-11
 
 ### The server no longer freezes while an agent waits for AI
