@@ -262,9 +262,25 @@ async def _merge_marketplace_updates(updates, local_extensions, git_updated=froz
             if not market_items:
                 error = str(market_data.get("message") or market_data.get("error")
                             or "Chợ không trả về danh sách extension")
+            # Khớp mục Chợ ↔ extension trên máy: title (khoá cũ = manifest name), RỒI tên hiển thị trên Chợ
+            # (display_title, 13/12/2026) và display_name của manifest — đổi tên mục Chợ không làm máy mất cập nhật.
+            by_display = {}
+            for _k, _loc in local_extensions.items():
+                _dn = (_loc.get("display_name") or "").strip().lower().replace(" ", "_")
+                if _dn:
+                    by_display.setdefault(_dn, _k)
             for item in market_items:
                 item_title = (item.get("title") or "").strip().lower().replace(" ", "_")
                 market_version = item.get("version", "0.0.0")
+                if item_title not in local_extensions:
+                    for _cand in (item.get("display_title"), item.get("title")):
+                        _c = (_cand or "").strip().lower().replace(" ", "_")
+                        if _c in local_extensions:
+                            item_title = _c
+                            break
+                        if _c in by_display:
+                            item_title = by_display[_c]
+                            break
 
                 if item_title in local_extensions and item_title not in git_updated:
                     local = local_extensions[item_title]
@@ -884,6 +900,13 @@ async def install_from_market(public_id: str, req: MarketInstallRequest,
         ext_dir = str(EXTENSIONS_EXTERNAL_DIR / install_id)
         import os
         import shutil
+        # Đã cài (khớp theo tên thư mục / manifest name / display_name) ⇒ cập nhật ĐÈ đúng thư mục đó. Trước 13/12/2026
+        # thư mục luôn = tên mục Chợ ⇒ đổi tên mục Chợ (22/11: «Android Window» → «Android Phones») làm máy cài thêm
+        # một bản thứ hai vào thư mục mới, bản cũ vẫn chạy.
+        _prev = check.get("path") or ""
+        if check.get("installed") and _prev and os.path.isdir(_prev) and \
+                os.path.dirname(os.path.abspath(_prev)) == os.path.abspath(str(EXTENSIONS_EXTERNAL_DIR)):
+            ext_dir = _prev
         # CÓ SẴN hay chưa phải xem TRƯỚC khi tạo thư mục: đây là dấu hiệu duy
         # nhất phân biệt "cài mới" với "cập nhật", mà hai ca ấy khác nhau ở chỗ
         # sống còn — cập nhật thì route bản cũ đã nằm sẵn trong bảng định tuyến
@@ -1091,6 +1114,14 @@ async def install_from_market(public_id: str, req: MarketInstallRequest,
         # (vẫn hẹn khởi động lại) — bản cập nhật không bao giờ bị bỏ lửng.
         if was_installed:
             hr_target = extension_manager.get(name) or extension_manager.get(install_id)
+            if hr_target is None:
+                try:
+                    with open(os.path.join(ext_dir, "tubecli-extension.json"), "r", encoding="utf-8-sig") as _mf:
+                        hr_target = extension_manager.get(str(json_lib.load(_mf).get("name") or ""))
+                except Exception:
+                    hr_target = None
+            if hr_target is None:
+                hr_target = extension_manager.get(os.path.basename(ext_dir))
             if hr_target is None:
                 for hr_name, hr_ext in extension_manager._extensions.items():
                     if name in hr_name.lower().replace(" ", "_") or install_id in hr_name:

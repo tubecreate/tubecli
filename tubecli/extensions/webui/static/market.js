@@ -614,7 +614,7 @@ function createCard(item, installData) {
     card.innerHTML = `
         <div class="mk-ico">${iconFor(item)}</div>
         <div class="mk-body">
-            <h3 class="mk-name" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</h3>
+            <h3 class="mk-name" title="${escapeHtml(item.display_title || item.title)}">${escapeHtml(item.display_title || item.title)}</h3>
             <p class="mk-desc">${escapeHtml(desc)}</p>
             <div class="mk-foot">
                 <div class="mk-meta">${item.version ? `<span class="mk-ver" title="${escapeHtml(item.version)}">v${escapeHtml(shortVersion(item.version))}</span><i>·</i>` : ''}${metaHtml(item)}</div>
@@ -726,7 +726,7 @@ async function openDetailModal(publicId) {
 
         const extSlug = (item.title || '').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
         const locale = await loadExtLocale(extSlug);
-        const displayTitle = extT(locale, 'name', item.title);
+        const displayTitle = extT(locale, 'name', item.display_title || item.title);
         const displayDesc  = extT(locale, 'description', item.description || 'No description provided.');
 
         const categoryIcons = { extension: '🧩', node: '🔗', skill: '⚡', model3d: '🎨' };
