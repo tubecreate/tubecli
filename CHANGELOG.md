@@ -2,6 +2,14 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.259 — 2026-12-13
+
+### Renamed Market extensions update in place
+- When an extension on the Market gets a new name, updating it now replaces the copy you have instead of installing
+  a second copy next to it, and the update still shows up. "Android Window" is now shown as "Android Phones" on the
+  Market.
+- The Market page on your server shows the new names.
+
 ## 2026.08.09.258 — 2026-12-13
 
 ### Agents can sign your Keychain Google accounts in to browser profiles
