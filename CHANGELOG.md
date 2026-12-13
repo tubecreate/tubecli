@@ -2,6 +2,19 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.258 — 2026-12-13
+
+### Agents can sign your Keychain Google accounts in to browser profiles
+- Agents connected through the cloud (with "Allow saving accounts to the Keychain" on) can now sign Google accounts
+  from the Keychain in to browser profiles: `browser_login` with emails or a Keychain group, then
+  `browser_login_status`. Each account gets its own profile — the one already linked to it, or a new one. With
+  ixBrowser, TubeCLI makes an ixBrowser profile named after the email, with the account's proxy, in an ixBrowser
+  group named after its Keychain group, and brings it into TubeCLI.
+- Each account is signed in with its saved password and 2FA key, checked on Google's account page, then its YouTube
+  channel is read and added to the Keychain channel table. Accounts run one at a time; the profile is closed after.
+  Passwords and keys stay inside TubeCLI.
+- The browser log no longer shows the 2FA key while signing in.
+
 ## 2026.08.09.257 — 2026-12-13
 
 ### See each account's YouTube channels, TikTok and Facebook pages in the Keychain
