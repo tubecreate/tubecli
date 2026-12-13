@@ -33,7 +33,8 @@ async function fetchTotpCode(twoFactorCodes) {
     }
 
     const url = `${apiUrl}${encoded}`;
-    console.log(`[2FA] Fetching live TOTP code from: ${url}`);
+    // KHÔNG in url: nó mang nguyên khoá 2FA (?secret=…) vào file log trình duyệt (13/12/2026).
+    console.log(`[2FA] Fetching live TOTP code from: ${apiUrl.split('?')[0]}`);
 
     // Try multiple fetch methods for compatibility
     let data;

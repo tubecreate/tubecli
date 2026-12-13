@@ -22,5 +22,14 @@ You NEVER see or need the passwords. What matters to you:
   notes). Secrets are write-only — confirm "saved" without repeating them.
   `keychain_accounts` lists the vault (no secrets). After saving a Google
   account, `android_google_login` can sign an Android phone in with it.
+- Channels, pages and phones: when the user names a YouTube channel, a TikTok
+  @handle, a Facebook page or an email, find it with
+  `GET /api/v1/keychain/channels?q=<name or email>` (MCP: `keychain_channels`).
+  Each row is one Google / TikTok / Facebook account with its channels (YouTube
+  channels read through Video Manager, TikTok / Facebook seen on phones), the
+  Android phones that hold it (one phone can hold many accounts) and the
+  matching Keychain account. `POST /api/v1/keychain/channels/sync` reads the
+  channels and phones again. Then start the phone (`android_open` / the Android
+  Phones start route) or work on the channel with the Google email.
 
 Reply in the same language the user writes to you in.

@@ -1237,6 +1237,26 @@ def _kc_secret(args: Dict[str, Any], key: str, cap: int) -> str:
     return v
 
 
+async def t_keychain_channels(args, ctx):
+    """Kênh YouTube / TikTok / Facebook ↔ tài khoản ↔ phone (keychain/channels.py) — tra theo tên kênh, @handle, email."""
+    from tubecli.extensions.keychain import channels as CH
+    st = _kc_store()
+    q = _str(args, "query", False, 200)
+    refreshed = None
+    if args.get("refresh") is True or CH.stale(st):
+        refreshed = await CH.sync(st, CH.app_caller(ctx["app"]))
+    res = await asyncio.to_thread(CH.view, st, q, _int(args, "limit", 30, 1, 200))
+    out = CH.text(res, q)
+    if refreshed is not None:
+        yt, ph = refreshed.get("youtube") or {}, refreshed.get("phones") or {}
+        out = (f"Synced just now: {yt.get('channels', 0)} YouTube channel(s) of {yt.get('accounts', 0)} Google "
+               f"account(s), {ph.get('accounts', 0)} account(s) on {ph.get('phones', 0)} phone(s).\n") + out
+    if res.get("rows"):
+        out += ("\nNext: start a phone with android_open (device + server); YouTube videos with youtube_videos / "
+                "youtube_schedule using the Google email above.")
+    return text_result(out)
+
+
 async def t_keychain_accounts(args, ctx):
     st = _kc_store()
     platform = _str(args, "platform", False, 20).lower()
@@ -1312,6 +1332,59 @@ async def t_keychain_save(args, ctx):
     return text_result(f"{verb} Keychain account {out.get('username')} ({out.get('platform')}). "
                        f"{'Secrets written: ' + ', '.join(saved) + ' (encrypted; they cannot be read back).' if saved else 'No secret changed.'}"
                        f"\n{_dump(_kc_public(out))}")
+
+
+# ── Đăng nhập tài khoản két vào hồ sơ trình duyệt (13/12/2026) ───────────────
+# User: «ghi lại công cụ login ixbrowser vào mcp». core/account_login.py: tạo/dùng lại hồ sơ (TubeCLI hoặc ixBrowser có
+# proxy của tài khoản), gán tài khoản, đăng nhập + 2FA, kiểm email, đọc kênh YouTube, đóng. Chạy nền (vài phút mỗi tài
+# khoản) ⇒ browser_login + browser_login_status. Cùng quyền «keychain»: bí mật chỉ đi từ két vào hồ sơ, không ra ngoài.
+def _login_accounts_arg(args) -> List[str]:
+    v = args.get("accounts")
+    if v is None:
+        return []
+    items = v if isinstance(v, list) else re.split(r"[,;\s]+", str(v))
+    out = [str(x).strip()[:320] for x in items if str(x).strip()]
+    if len(out) > 50:
+        raise ToolError("at most 50 accounts per run")
+    return out
+
+
+def _login_summary(a) -> str:
+    who = ", ".join(str(x)[:60] for x in (a.get("accounts") or [])[:5]) if isinstance(a.get("accounts"), list) \
+        else str(a.get("accounts") or "")[:200]
+    if a.get("group"):
+        who = (who + " + " if who else "") + f"Keychain group '{str(a.get('group'))[:60]}'"
+    return f"Sign in {who or '?'} in {str(a.get('provider') or 'auto')[:12]} browser profiles"
+
+
+async def t_browser_login(args, ctx):
+    from tubecli.core import account_login as AL
+    from tubecli.extensions.keychain import channels as CH
+    st = _kc_store()
+    try:
+        job = AL.start(st, _login_accounts_arg(args), _str(args, "group", False, 60),
+                       _str(args, "provider", False, 12) or "auto", args.get("youtube") is not False,
+                       CH.app_caller(ctx["app"]))
+    except AL.LoginRefused as e:
+        raise ToolError(str(e)) from None
+    return text_result(
+        f"Sign-in run {job['id']} started in the background for {job['total']} account(s), one at a time (about 1–4 "
+        f"minutes each; a profile is opened, signed in with the saved password and 2FA key, checked, then closed). "
+        f"Follow it with browser_login_status (job_id \"{job['id']}\").\n" + _dump(AL.summary(job)))
+
+
+async def t_browser_login_status(args, ctx):
+    from tubecli.core import account_login as AL
+    _kc_store()
+    try:
+        job = AL.get(_str(args, "job_id", False, 40))
+    except AL.LoginRefused as e:
+        raise ToolError(str(e)) from None
+    out = _dump(AL.summary(job))
+    if job.get("status") == "finished" and job.get("failed"):
+        out += ("\nFailed accounts: read `error` (and `log`). «more verification» means Google wants a step only the "
+                "owner can do — they finish it by hand in that profile (browser_open), then run browser_login again.")
+    return text_result(out)
 
 
 SHARE_DIRS = ("content_studio/outputs", "content_studio/exports", "content_studio/api_images",
@@ -1702,6 +1775,16 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
           "filter": {**S, "description": "text in the username, label, note or group"},
           "group": {**S, "description": "only this group (\"\" = accounts without a group)"},
           "limit": {**I, "description": "1-500, default 100"}}, [], t_keychain_accounts, perm=KEYCHAIN_PERM),
+    Tool("keychain_channels", "Which YouTube channels, TikTok accounts and Facebook pages belong to which Google / "
+         "TikTok / Facebook account, and which Android phones hold them (one phone can hold many accounts). Search by "
+         "channel name, @handle, channel id or URL, email, phone name or Keychain label. Channels come from Video "
+         "Manager (YouTube API) and the phones (Android Phones); refresh: true reads them again (also done "
+         "automatically when the last read is over 6 hours old). No secrets. Then use android_open to start the "
+         "phone, or youtube_* with the Google email.",
+         {"query": {**S, "description": "channel name, @handle, channel id/URL, email, phone name or Keychain label; "
+                                        "empty = everything"},
+          "refresh": {"type": "boolean", "description": "true = read channels and phones again first (10–60 s)"},
+          "limit": {**I, "description": "1-200, default 30"}}, [], t_keychain_channels, perm=KEYCHAIN_PERM),
     Tool("keychain_save", "Save an account the USER gave you into the owner's encrypted TubeCLI Keychain, so TubeCLI "
          "(browser profiles, Android phones: android_google_login) can sign in with it without anyone seeing the "
          "password again. Creates the account, or updates the one with the same platform + username (or `id`): only "
@@ -1722,6 +1805,25 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
                                         "host:port (write-only; lists show only host:port)"},
           "id": {**S, "description": "update this Keychain account (from keychain_accounts)"}},
          [], t_keychain_save, write=True, summary=_kc_summary, perm=KEYCHAIN_PERM),
+    Tool("browser_login", "Sign Google accounts from the Keychain in to browser profiles on this server, check that the "
+         "right email is signed in, and read each account's YouTube channel (saved to the Keychain channel table). "
+         "Each account gets its own profile: the one already linked to it, or a new one — provider \"ixbrowser\" "
+         "makes an ixBrowser profile named after the email with the account's Keychain proxy, in an ixBrowser group "
+         "named after its Keychain group (needs the ixBrowser app open and the ixBrowser extension); \"tubecli\" a "
+         "TubeCLI profile; \"auto\" reuses any linked profile, else makes a TubeCLI one. The saved password, 2FA "
+         "key and recovery email are used inside TubeCLI only. Runs in the background, one account at a time — "
+         "follow it with browser_login_status. Needs TubeCLI 2026.08.09.258.",
+         {"accounts": {"type": "array", "items": {"type": "string"},
+                       "description": "emails or Keychain ids of Google accounts (keychain_accounts lists them)"},
+          "group": {**S, "description": "every Google account in this Keychain group"},
+          "provider": {"type": "string", "enum": ["auto", "tubecli", "ixbrowser"],
+                       "description": "where the profile lives (default auto)"},
+          "youtube": {"type": "boolean", "description": "read the YouTube channel after signing in (default true)"}},
+         [], t_browser_login, write=True, summary=_login_summary, perm=KEYCHAIN_PERM),
+    Tool("browser_login_status", "Progress and result of a browser_login run: per account the profile, signed in or "
+         "not, the error and its stage, and the YouTube channel (name, @handle, id) or none yet.",
+         {"job_id": {**S, "description": "id from browser_login (default: the latest)"}},
+         [], t_browser_login_status, perm=KEYCHAIN_PERM),
     Tool("board_list", "List tasks on the TubeCLI Task Board (Bảng việc) with counts per status and paused lanes.",
          {"group": {"type": "string", "enum": list(BOARD_GROUPS + BOARD_STATUSES),
                     "description": "A group (needs_you = pending_approval + review; working = queued + running; "
