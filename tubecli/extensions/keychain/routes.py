@@ -99,6 +99,25 @@ async def sync_channels(request: Request):
     return {"ok": True, "summary": summary, **res}
 
 
+class BrowserChannelsIn(BaseModel):
+    email: str
+    profile: str
+    channels: List[Dict[str, Any]] = []        # [{name, handle, id}] — rỗng = chưa có kênh
+    signed_in: bool = True
+
+
+@router.post("/channels/browser")
+async def note_browser_channels(req: BrowserChannelsIn):
+    """Ghi kênh YouTube đọc được trong một hồ sơ trình duyệt đã đăng nhập Google `email` (13/12/2026) — nguồn
+    «browser» của bảng kênh, cho tài khoản chưa nối Video Manager / chưa có trên phone."""
+    from . import channels as CH
+    try:
+        res = await run_in_threadpool(CH.note_browser, _svc(), req.email, req.profile, req.channels[:50], req.signed_in)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, **res}
+
+
 @router.get("/accounts/{acc_id}")
 async def get_account(acc_id: str, reveal: int = 0):
     # reveal=1: giải mã bí mật cho chủ sửa. Guest không tới được đây (gate

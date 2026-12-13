@@ -7,6 +7,9 @@ Hai nguồn, đọc bằng API của chính TubeCLI trong tiến trình (không 
                   ⇒ mọi kênh YouTube (cả kênh thương hiệu) của từng Google đã cấp quyền OAuth
   phone         — GET /api/v1/android/find ⇒ mỗi phone: các Google đang đăng nhập (nhiều), @TikTok, tên Facebook,
                   và kênh YouTube đọc được trong APP YouTube của phone (android_app_youtube_channels / lượt đăng)
+  browser       — (13/12/2026) kênh YouTube đọc trong một HỒ SƠ TRÌNH DUYỆT đã đăng nhập Google đó (youtube.com/account,
+                  /handle, /account_advanced). Ghi lẻ từng tài khoản qua note_browser (POST /channels/browser) —
+                  sync() KHÔNG đọc lại nguồn này (đồng bộ không mở trình duyệt), nên dữ liệu giữ tới lần ghi sau.
 
 Kết quả vào bảng liên kết của két (store.replace_links) — KHÔNG có bí mật, chỉ tên kênh / id / phone. Khi đọc, mỗi
 dòng được ghép với tài khoản Keychain cùng email / @handle / tên (nếu có): email chưa có trong két vẫn tra được.
@@ -191,7 +194,7 @@ async def sync(store, call: Call) -> Dict[str, Any]:
 def stale(store, max_age: int = STALE_S) -> bool:
     from datetime import datetime, timezone
     meta = store.links().get("meta") or {}
-    times = [m.get("tried_at") for m in meta.values() if m.get("tried_at")]
+    times = [m.get("tried_at") for src, m in meta.items() if src != "browser" and m.get("tried_at")]
     if not times:
         return True
     try:
@@ -199,6 +202,47 @@ def stale(store, max_age: int = STALE_S) -> bool:
     except ValueError:
         return True
     return (datetime.now(timezone.utc) - last).total_seconds() > max_age
+
+
+# ── nguồn: hồ sơ trình duyệt (ghi lẻ) ─────────────────────────────────────
+def note_browser(store, email: str, profile: str, channels: List[Dict[str, Any]], signed_in: bool = True) -> Dict[str, Any]:
+    """Ghi kênh YouTube thấy trong hồ sơ trình duyệt `profile` đang đăng nhập Google `email`.
+
+    channels = [{name, handle, id}] (rỗng = tài khoản CHƯA có kênh). Giữ thông tin của các hồ sơ khác cùng email;
+    hồ sơ này thì thay bằng lần đọc mới. Không bí mật."""
+    email = " ".join(str(email or "").split())
+    profile = str(profile or "").strip()[:120]
+    if "@" not in email or not profile:
+        raise ValueError("email and profile are required")
+    prev = ((store.links().get("links") or {}).get(link_key("google", email)) or {}).get("by", {}).get("browser") or {}
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    profiles = [x for x in prev.get("profiles") or [] if isinstance(x, dict) and x.get("name") != profile]
+    profiles.append({"name": profile, "signedIn": bool(signed_in), "checked_at": now})
+    chans = [dict(c, profiles=[q for q in (c.get("profiles") or []) if q != profile])
+             for c in prev.get("channels") or [] if isinstance(c, dict)]
+    for c in channels or []:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").strip()[:64]
+        h = str(c.get("handle") or "").strip()[:120]
+        if h and not h.startswith("@"):
+            h = "@" + h
+        name = str(c.get("name") or "").strip()[:200]
+        if not (cid or h or name):
+            continue
+        new = {"platform": "youtube", "id": cid, "name": name, "handle": h,
+               "url": f"https://www.youtube.com/channel/{cid}" if cid else (f"https://www.youtube.com/{h}" if h else "")}
+        cur = next((x for x in chans if _chan_sig(x) == _chan_sig(new)), None)
+        if cur is None:
+            cur = dict(new, profiles=[])
+            chans.append(cur)
+        else:
+            cur.update({k: v for k, v in new.items() if v})
+        cur["profiles"] = sorted(set(cur.get("profiles") or []) | {profile})
+    chans = [c for c in chans if c.get("profiles")]       # kênh không còn hồ sơ nào thấy ⇒ bỏ khỏi nguồn này
+    store.upsert_link("browser", {"platform": "google", "account": email, "profiles": profiles, "channels": chans})
+    return {"account": email, "profile": profile, "channels": [c for c in chans if profile in c["profiles"]]}
 
 
 # ── tra cứu ────────────────────────────────────────────────────────────────
@@ -230,10 +274,12 @@ def view(store, query: str = "", limit: int = 200) -> Dict[str, Any]:
     rows: Dict[str, Dict[str, Any]] = {}
     for key, ln in links.items():
         by = ln.get("by") or {}
-        vm, ph = by.get("video_manager") or {}, by.get("phone") or {}
+        vm, ph, br = by.get("video_manager") or {}, by.get("phone") or {}, by.get("browser") or {}
         chans, seen = [], {}
-        # via: đường đăng biết được — video_manager (API, theo token) / phone (app YouTube trên phone)
-        for src, lst in (("video_manager", vm.get("channels") or []), ("phone", ph.get("channels") or [])):
+        # via: đường đăng biết được — video_manager (API, theo token) / phone (app YouTube trên phone) /
+        # browser (hồ sơ trình duyệt đã đăng nhập)
+        for src, lst in (("video_manager", vm.get("channels") or []), ("phone", ph.get("channels") or []),
+                         ("browser", br.get("channels") or [])):
             for c in lst:
                 sig = _chan_sig(c)
                 cur = seen.get(sig)
@@ -245,11 +291,13 @@ def view(store, query: str = "", limit: int = 200) -> Dict[str, Any]:
                     chans.append(cur)
                 elif src == "phone" and c.get("phones"):
                     cur["phones"] = sorted(set(cur.get("phones") or []) | set(c["phones"]))
+                elif src == "browser" and c.get("profiles"):
+                    cur["profiles"] = sorted(set(cur.get("profiles") or []) | set(c["profiles"]))
                 if c.get("platform") == "youtube" and src not in cur["via"]:
                     cur["via"].append(src)
         row = {"platform": ln.get("platform"), "account": ln.get("account"), "channels": chans,
-               "phones": ph.get("phones") or [], "youtube_auth": vm.get("auth") or "",
-               "error": vm.get("error") or ""}
+               "phones": ph.get("phones") or [], "profiles": br.get("profiles") or [],
+               "youtube_auth": vm.get("auth") or "", "error": vm.get("error") or ""}
         kc = kc_by.get(key)
         row["keychain"] = _kc_brief(kc) if kc else None
         rows[key] = row
@@ -257,7 +305,8 @@ def view(store, query: str = "", limit: int = 200) -> Dict[str, Any]:
         keys = _kc_keys(a)
         if keys and not any(k in rows for k in keys):
             rows[keys[0]] = {"platform": a.get("platform"), "account": a.get("username") or a.get("label"),
-                             "channels": [], "phones": [], "youtube_auth": "", "error": "", "keychain": _kc_brief(a)}
+                             "channels": [], "phones": [], "profiles": [], "youtube_auth": "", "error": "",
+                             "keychain": _kc_brief(a)}
     out = list(rows.values())
     q = " ".join(str(query or "").split()).lower()
     if q:
@@ -270,6 +319,8 @@ def view(store, query: str = "", limit: int = 200) -> Dict[str, Any]:
                 vals += [c.get("name"), c.get("id"), c.get("handle"), c.get("url")]
             for p in r["phones"]:
                 vals += [p.get("id"), p.get("name")]
+            for p in r.get("profiles") or []:
+                vals.append(p.get("name"))
             return [str(v).lower() for v in vals if v]
 
         def rank(r):
@@ -298,7 +349,7 @@ def text(res: Dict[str, Any], query: str = "") -> str:
         return "\n".join([head + " Run keychain_channels with refresh: true to read YouTube channels (Video Manager) "
                           "and phone accounts (Android Phones) again."] + lines)
     lines.insert(0, f"{res.get('total', len(rows))} account(s){' matching ' + repr(query) if query else ''} "
-                    "(channels from Video Manager / phones, no secrets):")
+                    "(channels from Video Manager / phones / browser profiles, no secrets):")
     names = {"google": "Google", "tiktok": "TikTok", "facebook": "Facebook"}
     phone_names = {p["id"]: p["name"] for r in rows for p in r.get("phones") or []}
     for r in rows:
@@ -324,6 +375,8 @@ def text(res: Dict[str, Any], query: str = "") -> str:
                 if "phone" in via:
                     ways.append("YouTube app on " + ", ".join(f"{phone_names.get(d, d)} (device {d})"
                                                               for d in c.get("phones") or []))
+                if "browser" in via and c.get("profiles"):
+                    ways.append("browser profile " + ", ".join(c["profiles"]))
                 line += " — can post via " + " and ".join(ways)
             lines.append(line)
         if r.get("error"):          # token hết hạn mà vẫn tự làm mới được thì không báo — chỉ báo khi đọc hỏng thật
@@ -332,6 +385,13 @@ def text(res: Dict[str, Any], query: str = "") -> str:
         for p in r["phones"][:10]:
             how = "signed in" if p.get("signedIn") else "chosen for it, not signed in yet"
             lines.append(f"    phone: {p['name']} (device {p['id']}, {p.get('state') or 'unknown'}) — {how}")
-        if not r["channels"] and not r["phones"]:
+        for p in (r.get("profiles") or [])[:10]:
+            how = "signed in" if p.get("signedIn") else "not signed in"
+            when = f", checked {p['checked_at'][:16].replace('T', ' ')} UTC" if p.get("checked_at") else ""
+            lines.append(f"    browser profile: {p['name']} — {how}{when}")
+        if r.get("profiles") and r["platform"] == "google" and not any(c.get("platform") == "youtube" for c in r["channels"]) \
+                and any(p.get("signedIn") for p in r["profiles"]):
+            lines.append("    no YouTube channel yet (seen in the browser profile)")
+        if not r["channels"] and not r["phones"] and not r.get("profiles"):
             lines.append("    no channel or phone known")
     return "\n".join(lines)

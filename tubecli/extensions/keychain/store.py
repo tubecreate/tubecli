@@ -29,7 +29,9 @@ _SECRET_FIELDS = ("secret", "recovery", "totp", "proxy")
 # Cloud đọc để biết két này hiểu nhóm / proxy / dán hàng loạt chưa (máy cũ bỏ qua trường lạ = mất dữ liệu người dùng dán).
 FEATURES = ["groups", "proxy", "bulk", "channels"]
 # Nguồn của bảng liên kết tài khoản ↔ kênh ↔ phone (channels.py): mỗi nguồn đồng bộ thay TOÀN BỘ phần của nó.
-LINK_SOURCES = ("video_manager", "phone")
+# browser (13/12/2026): kênh YouTube đọc trong một hồ sơ trình duyệt đã đăng nhập Google đó — ghi từng
+# tài khoản một (upsert_link), KHÔNG thay cả nguồn khi đồng bộ (đồng bộ không mở trình duyệt).
+LINK_SOURCES = ("video_manager", "phone", "browser")
 MAX_GROUP = 60
 MAX_BULK = 2000
 
@@ -384,6 +386,26 @@ class KeychainStore:
                                         "ok": bool(ok), "errors": [str(x)[:300] for x in (errors or [])][:20]}
             self._save()
         return n
+
+    def upsert_link(self, source: str, entry: Dict[str, Any]) -> bool:
+        """Ghi phần của MỘT tài khoản cho một nguồn (giữ nguyên mọi tài khoản khác) — cho nguồn đọc lẻ từng lần
+        như «browser». entry = {platform, account, …dữ liệu nguồn}. Trả False khi thiếu nền tảng/tài khoản."""
+        if source not in LINK_SOURCES:
+            raise ValueError("unknown link source: %s" % source)
+        key = link_key(entry.get("platform"), entry.get("account"))
+        if not key:
+            return False
+        now = _now()
+        with self._lock:
+            self._ensure()
+            row = self._links.setdefault(key, {"platform": str(entry["platform"]).lower(),
+                                               "account": str(entry["account"]).strip(), "by": {}})
+            data = {k: v for k, v in entry.items() if k not in ("platform", "account")}
+            data["seen_at"] = now
+            row.setdefault("by", {})[source] = data
+            self._links_meta[source] = {"synced_at": now, "tried_at": now, "ok": True, "errors": []}
+            self._save()
+        return True
 
     def links(self) -> Dict[str, Any]:
         """Bản sao bảng liên kết + trạng thái từng nguồn (không có bí mật)."""

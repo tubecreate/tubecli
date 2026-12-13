@@ -12,6 +12,8 @@ xác định được kênh + phone»).
   E. lưu đĩa: nạp lại còn bảng liên kết; két cũ không có bảng vẫn nạp; không bí mật nào trong bảng
   F. route HTTP: GET /channels?q=, POST /channels/sync, features có «channels»
   G. MCP keychain_channels: cần quyền «keychain», mức đọc thấy, chữ có id phone + gợi ý android_open; refresh đồng bộ
+  I. nguồn «browser» (13/12/2026): kênh đọc trong hồ sơ trình duyệt đã đăng nhập — ghi lẻ, đồng bộ không xoá, không
+     che việc tự đồng bộ, gộp với Video Manager theo @handle, «chưa có kênh», route POST /channels/browser
 
 Chạy:  python tests/keychain_channels_test.py   (exit 0 = pass). Dữ liệu giả, két trong thư mục tạm, không mạng.
 """
@@ -298,6 +300,71 @@ rows = find()["rows"]
 check("H7 TikTok / Facebook không mang «via»", all("via" not in c for row in rows for c in row["channels"]
                                                    if c["platform"] != "youtube"))
 check("H8 «youtube» của tài khoản TikTok bị bỏ qua", not find("@notgoogle")["rows"])
+
+# ── I: nguồn hồ sơ trình duyệt ──────────────────────────────────────────────
+ST.create({"platform": "google", "username": "lal.new@gmail.com", "label": "lal.new@gmail.com", "group": "ixbrowser",
+           "secret": PW})
+ST.create({"platform": "google", "username": "nochan.new@gmail.com", "label": "nochan.new@gmail.com", "group": "ixbrowser",
+           "secret": PW})
+meta_before = (ST.links().get("meta") or {}).get("video_manager", {}).get("tried_at")
+r = CH.note_browser(ST, "Lal.New@gmail.com", "ix_lal_11434", [{"name": "Lal Keer", "handle": "lalkeer4660",
+                                                                "id": "UCB_5zrgwzSR-nfhyGnTDdgw"}])
+check("I1 ghi kênh: @ thêm vào handle, URL theo id", r["channels"] and r["channels"][0]["handle"] == "@lalkeer4660"
+      and r["channels"][0]["url"].endswith("/channel/UCB_5zrgwzSR-nfhyGnTDdgw"), r)
+row = find("lal.new@gmail.com")["rows"][0]
+check("I2 tra theo email: kênh via browser + hồ sơ + ghép Keychain", row["channels"][0]["via"] == ["browser"]
+      and row["channels"][0]["profiles"] == ["ix_lal_11434"] and row["profiles"][0]["name"] == "ix_lal_11434"
+      and row["keychain"] and row["keychain"]["group"] == "ixbrowser", row)
+check("I3 tra theo @handle / tên hồ sơ ra đúng email", find("@lalkeer4660")["rows"][0]["account"].lower() == "lal.new@gmail.com"
+      and find("ix_lal_11434")["rows"][0]["account"].lower() == "lal.new@gmail.com")
+CH.note_browser(ST, "nochan.new@gmail.com", "ix_nochan_1", [])
+t = CH.text(CH.view(ST, "nochan.new@gmail.com"))
+check("I4 không kênh ⇒ chữ «no YouTube channel yet» + hồ sơ đã đăng nhập", "no YouTube channel yet" in t
+      and "browser profile: ix_nochan_1 — signed in" in t, t)
+t = CH.text(CH.view(ST, "@lalkeer4660"))
+check("I5 chữ agent: đăng được qua hồ sơ trình duyệt", "browser profile ix_lal_11434" in t, t)
+check("I6 ghi browser không đổi tried_at của nguồn đồng bộ (stale vẫn tính đúng)",
+      (ST.links().get("meta") or {}).get("video_manager", {}).get("tried_at") == meta_before
+      and "browser" in (ST.links().get("meta") or {}))
+import datetime as _dt  # noqa: E402
+_lk = ST.links()
+_old = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=7)).isoformat(timespec="seconds")
+for _src in ("video_manager", "phone"):
+    ST._links_meta[_src]["tried_at"] = _old
+check("I7 nguồn đồng bộ quá 6 h ⇒ stale dù browser vừa ghi", CH.stale(ST))
+sync()
+row = find("lal.new@gmail.com")["rows"][0]
+check("I8 đồng bộ Video Manager/phone KHÔNG xoá dữ liệu browser", row["channels"] and row["channels"][0]["via"] == ["browser"], row)
+# Hồ sơ thứ hai cùng email: giữ hồ sơ đầu; đọc lại hồ sơ đầu thấy hết kênh ⇒ kênh còn ở hồ sơ hai
+CH.note_browser(ST, "lal.new@gmail.com", "ix_lal_b", [{"name": "Lal Keer", "handle": "@LalKeer4660"}])
+row = find("lal.new@gmail.com")["rows"][0]
+check("I9 hai hồ sơ cùng một kênh (khác hoa thường) ⇒ một kênh, hai hồ sơ", len(row["channels"]) == 1
+      and row["channels"][0]["profiles"] == ["ix_lal_11434", "ix_lal_b"] and len(row["profiles"]) == 2, row)
+CH.note_browser(ST, "lal.new@gmail.com", "ix_lal_11434", [])
+row = find("lal.new@gmail.com")["rows"][0]
+check("I10 đọc lại hồ sơ đầu không còn kênh ⇒ kênh chỉ còn ở hồ sơ hai", row["channels"][0]["profiles"] == ["ix_lal_b"], row)
+# Gộp với Video Manager theo @handle
+FAKE_EMAIL = "brand.owner@gmail.com"
+CH.note_browser(ST, FAKE_EMAIL, "ix_brand", [{"name": "Thai Cooking Daily", "handle": "@thaicookingdaily"}])
+row = find(FAKE_EMAIL)["rows"][0]
+thai = [c for c in row["channels"] if (c.get("handle") or "").lower() == "@thaicookingdaily"]
+check("I11 cùng @handle với Video Manager ⇒ một kênh, via gồm browser", len(thai) == 1 and "browser" in thai[0]["via"]
+      and "ix_brand" in thai[0].get("profiles", []), row["channels"])
+try:
+    CH.note_browser(ST, "not-an-email", "p", [])
+    check("I12 email sai ⇒ ValueError", False)
+except ValueError:
+    check("I12 email sai ⇒ ValueError", True)
+with TestClient(app) as cl:
+    j = cl.post("/api/v1/keychain/channels/browser", json={"email": "nochan.new@gmail.com", "profile": "ix_nochan_1",
+                                                           "channels": [{"name": "New One", "handle": "@newone"}]}).json()
+    check("I13 route POST /channels/browser ghi + trả kênh", j["ok"] and j["channels"][0]["handle"] == "@newone", j)
+    st = cl.post("/api/v1/keychain/channels/browser", json={"email": "x", "profile": "p"}).status_code
+    check("I14 route: email sai ⇒ 400", st == 400, st)
+    j = cl.get("/api/v1/keychain/channels", params={"q": "@newone"}).json()
+    check("I15 bảng HTTP không bí mật, có profiles", PW not in json.dumps(j) and j["rows"][0]["profiles"], j)
+raw = Path(FILE).read_text(encoding="utf-8")
+check("I16 tệp két vẫn không có bí mật dạng chữ", PW not in raw)
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
