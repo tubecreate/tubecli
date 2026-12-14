@@ -7638,19 +7638,23 @@ def _script_result(exec_id: int, lines: List[str], started_at: float) -> _Script
     return _ScriptRun(variables, ok, log, exec_id)
 
 
-def _live_publish(state: Dict, slug: str, variables: Dict, profile: str):
+def _live_publish(state: Dict, slug: str, variables: Dict, profile: str, close: bool = True,
+                  opened_by: str = "content_video"):
     """Chạy script đăng TRONG khung Browser live của hồ sơ: mở live view nếu chưa
     có (thẻ Browser trên canvas sáng "đang chạy", chủ xem được từng bước), gắn
     runner vào đó qua CDP, đổ log vào Activity. Trả kết quả chạy, hay None khi
     không có live view được (người gọi chạy ẩn như cũ). Chạy ẩn trước đây là mặc
-    định: hồ sơ "im re" suốt lượt đăng, không ai biết nó đang làm gì."""
+    định: hồ sơ "im re" suốt lượt đăng, không ai biết nó đang làm gì.
+
+    close=False: KHÔNG tự đóng — người gọi tự quyết (công cụ MCP youtube_studio_upload, core/studio_upload.py, chỉ
+    đóng khi đọc được link video). opened_by ghi vào phiên live view nếu lượt này mở nó."""
     say, cancelled = state["_say"], state["_cancelled"]
     opened = ""
     if not _preview_port(profile):
         try:
             res = _post("/api/v1/browser/preview/launch",
                         {"profile": profile, "url": str(variables.get("upload_url") or ""),
-                         "force": True, "opened_by": "content_video"}, timeout=180) or {}
+                         "force": True, "opened_by": opened_by or "content_video"}, timeout=180) or {}
         except Exception as e:
             say("publish", "running", f"live view could not start ({str(e)[:120]}) — uploading in a hidden browser")
             return None
@@ -7660,7 +7664,7 @@ def _live_publish(state: Dict, slug: str, variables: Dict, profile: str):
             return None
         opened = str(res.get("session_id") or "")
         say("publish", "running", f"live view of “{profile}” is opening — watch it in the Browser node on the canvas")
-    keep_open = False
+    keep_open = not close
     try:
         deadline = time.time() + LIVE_CDP_WAIT
         while not _cdp_port(profile):
@@ -7787,6 +7791,24 @@ def _publish_verdict(state: Dict, res) -> Dict[str, str]:
     return {"state": st, "url": str(raw.get("url") or "").strip(), "note": note}
 
 
+def video_link_of(res, verdict: Dict) -> Tuple[str, str]:
+    """(id, link) của video script vừa đăng, đọc từ biến script xuất ra hay bước xác minh — ("", "") khi không có.
+    Không bao giờ bịa: link trợ giúp / trang kênh không phải link video."""
+    res = res if hasattr(res, "get") else {}
+    vid = str(res.get("video_id") or res.get("videoId") or "").strip()
+    if not _VIDEO_ID_RE.fullmatch(vid):
+        vid = ""
+    url = ""
+    for cand in (res.get("video_url"), res.get("url"), (verdict or {}).get("url")):
+        cid = youtube_video_id(str(cand or ""))
+        if cid:
+            vid, url = vid or cid, str(cand).strip()
+            break
+    if vid:
+        url = url or "https://youtu.be/%s" % vid
+    return vid, url
+
+
 def _publish_via_script(state: Dict, options: Dict, privacy: str) -> None:
     """Đăng qua YouTube Studio bằng script trình duyệt của chính người dùng."""
     agent, say = state["agent"], state["_say"]
@@ -7866,18 +7888,8 @@ def _publish_via_script(state: Dict, options: Dict, privacy: str) -> None:
     verdict = _publish_verdict(state, res)
     # Script CÓ THỂ trả về id/link nếu người dùng cho nó xuất biến; không có thì
     # cũng không được bịa. Video đã lên, chỉ là ta không cầm được đường dẫn.
-    vid = str(res.get("video_id") or res.get("videoId") or "").strip()
-    if not _VIDEO_ID_RE.fullmatch(vid):
-        vid = ""
-    url = ""
-    for cand in (res.get("video_url"), res.get("url"), verdict.get("url")):
-        cid = youtube_video_id(str(cand or ""))
-        if cid:
-            vid, url = vid or cid, str(cand).strip()
-            break
-    if vid:
-        url = url or "https://youtu.be/%s" % vid
-    else:
+    vid, url = video_link_of(res, verdict)
+    if not vid:
         # Không cầm được id video thì KHÔNG báo đăng thành công (10/11/2026: kết quả ghi «Published:
         # https://support.google.com/youtube?p=upload_videos» — link trợ giúp trong hộp thoại, không xác minh được gì).
         state["publish_unverified_url"] = True

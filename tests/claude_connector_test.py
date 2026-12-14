@@ -176,7 +176,7 @@ check("A13 /api/v1/public/mcp miễn phiên đăng nhập (chìa khoá là chữ
 # ── B. tools/list ────────────────────────────────────────────────────────────
 r, _ = post_mcp(LIST_W)
 tw = {t["name"]: t for t in r.json()["result"]["tools"]}
-check("B1 đủ quyền: 42 công cụ (bộ của Codex + 5 share_* «share» + 4 drive_* «drive» + 3 keychain_* + 2 browser_login* «keychain» + 5 youtube_*, 13/12/2026)", len(tw) == len(T.TOOLS) == 42, sorted(tw))
+check("B1 đủ quyền: 44 công cụ (bộ của Codex + 5 share_* «share» + 4 drive_* «drive» + 3 keychain_* + 2 browser_login* «keychain» + 5 youtube_*, 13/12/2026 + 2 youtube_studio_upload*, 14/12/2026)", len(tw) == len(T.TOOLS) == 44, sorted(tw))
 check("B2 destructiveHint cho browser_close / market_install / town_agent_offer, không cho board_create",
       all(tw[n]["annotations"]["destructiveHint"] for n in ("browser_close", "market_install", "town_agent_offer"))
       and tw["board_create"]["annotations"]["destructiveHint"] is False, tw["board_create"]["annotations"])

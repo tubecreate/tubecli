@@ -41,6 +41,8 @@ PERMS = ("share", "drive", "keychain")
 MAX_BODY = 256 * 1024                 # board_create nhận goal tới 20 000 ký tự, browser_type 5 000
 
 # Công cụ luôn nguy hiểm: đóng trình duyệt (cắt ngang phiên/việc đang chạy trên hồ sơ đó), cài mã mới, mở agent ra Town.
+# Riêng browser_close: hồ sơ CHÍNH kết nối này mở và không còn việc gì khác chạy trên nó thì đóng luôn (tools.close_check,
+# 14/12/2026) — mỗi lần đăng video xong không còn phải chờ chủ bấm duyệt mới đóng được hồ sơ.
 DANGER_TOOLS = {"browser_close", "market_install", "town_agent_offer"}
 # Đoạn đường API (tách theo «-» «_») mang nghĩa phá/huỷ — DELETE thì luôn nguy hiểm, kể cả không có chữ nào ở đây.
 DANGER_WORDS = {"delete", "remove", "purge", "cancel", "stop", "kill", "abort", "terminate", "reset", "wipe", "clear",
@@ -121,9 +123,15 @@ async def call(name: str, args: Any, level: str, approved: bool, app, perms: Any
         # Huỷ / đóng task KHÔNG có video và KHÔNG đăng gì (tools.safe_close, 28/11/2026) chạy luôn — huỷ giữ dữ liệu,
         # Chạy lại được. Task đã có video vẫn trả link duyệt như trước.
         if write and not approved and is_dangerous(tool, args) and not await asyncio.to_thread(T.safe_close, tool, args):
-            ctx: Dict[str, Any] = {"app": app, "agent": AGENT, "perms": perms}
-            summary = (await tool.plan(args, ctx))["summary"] if tool.plan else tool.summary(args)
-            return {"needs_approval": {"tool": tool.name, "summary": str(summary)[:2000]}}
+            why = ""
+            if tool.name == "browser_close":
+                own, why = await asyncio.to_thread(T.close_check, args.get("profile"), grant)
+            if tool.name != "browser_close" or not own:
+                ctx: Dict[str, Any] = {"app": app, "agent": AGENT, "perms": perms}
+                summary = (await tool.plan(args, ctx))["summary"] if tool.plan else tool.summary(args)
+                if why:
+                    summary = f"{summary}\nNot closed yet: {why}."
+                return {"needs_approval": {"tool": tool.name, "summary": str(summary)[:2000]}}
     except T.ToolError as e:
         return {"result": T.text_result(str(e), error=True)}
     except ImportError as e:
