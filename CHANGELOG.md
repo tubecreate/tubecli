@@ -2,6 +2,17 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.260 — 2026-12-14
+
+### AI apps close the browser profiles they open
+- When an AI app connected through TubeCLI Cloud (Claude, ChatGPT…) opens a browser profile and is done with it,
+  it can now close it right away, without an approval link. Profiles you opened yourself, or that an agent, a script
+  or another task is using, still wait for your approval. The answer always says whether the profile was closed and
+  why not.
+- New tool for AI apps: upload a video to YouTube through YouTube Studio in a signed-in profile, with the same upload
+  script Content Video tasks use. It closes the profile once the video link is read (close_after, on by default), and
+  leaves it open when the upload fails so you can see where it stopped.
+
 ## 2026.08.09.259 — 2026-12-13
 
 ### Renamed Market extensions update in place
