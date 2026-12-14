@@ -180,7 +180,7 @@ def browser_kit() -> Dict[str, Any]:
     return {"safe_url": ga._safe_url, "port_for": ga._port_for, "launch": ga._launch, "exists": ga._profile_exists,
             "external": ga._as_external_data, "detail": ga._detail, "body": ga._BodyOnlyRequest,
             "control": br.proxy_preview_control, "stop": br.api_stop_browser, "stop_req": br.StopRequest,
-            "running": br.is_profile_running, "list": pm.list_profiles}
+            "running": br.is_profile_running, "list": pm.list_profiles, "launch_preview": br.launch_preview}
 
 
 def screenshot_bytes(port: int) -> bytes:
@@ -568,13 +568,110 @@ async def t_browser_profiles(args, ctx):
     return text_result(_dump({"profiles": out}))
 
 
+# ·· ai mở hồ sơ — để browser_close của CHÍNH kết nối khỏi phải duyệt (14/12/2026) ··
+# User: agent đăng video qua hồ sơ ixBrowser 11434 xong gọi browser_close → link duyệt, mỗi lần đăng phải chờ chủ bấm,
+# hồ sơ bỏ mở tốn RAM. Nay: kết nối claude.ai (có grant) mở hồ sơ thì phiên live view mang opened_by «mcp:<grant>»;
+# browser_close của chính kết nối đó chạy luôn khi không còn việc gì khác trên hồ sơ (close_check). Hồ sơ người khác
+# mở (khung Browser trên canvas, task Content Video, kết nối khác…) hay đang chạy agent/script vẫn qua link duyệt.
+MCP_OPENER = "mcp:"
+
+
+def mcp_opener(grant: Any) -> str:
+    """opened_by của phiên live view do kết nối claude.ai `grant` mở — "" khi không có mã kết nối (Codex GPT, cloud cũ)."""
+    return f"{MCP_OPENER}{grant}" if grant not in (None, "") and not isinstance(grant, bool) else ""
+
+
+def _opener_label(who: Any) -> str:
+    who = str(who or "canvas")
+    if who.startswith(MCP_OPENER):
+        return "another AI connection"
+    return {"canvas": "the owner (Browser node on the canvas)", "content_video": "a Content Video task",
+            "public": "an Agent Town visitor"}.get(who, who[:40])
+
+
+def busy_reason(profile: str, skip_upload: str = "") -> str:
+    """Việc KHÁC đang chạy trên hồ sơ (đóng là cắt ngang nó) → câu lý do; rảnh → "". skip_upload = id lượt
+    youtube_studio_upload đang hỏi (chính nó không tính là bận). Đọc sổ trong RAM — gọi trong luồng phụ."""
+    try:
+        from tubecli.extensions.browser_scripts import group_scripts as gs
+        from tubecli.extensions.browser_scripts import script_routes as sr
+        if gs.profile_busy(sr, profile):
+            return "a browser script is running on it"
+    except Exception as e:      # noqa: BLE001
+        logger.info(f"[codex-gpt] script check of {profile} failed: {e}")
+        return "TubeCLI could not check whether a script runs on it"
+    try:
+        from tubecli.extensions.browser.process_manager import browser_process_manager as bpm
+        for inst in bpm.list_all():
+            if inst.get("profile") == profile and inst.get("status") == "running":
+                return "an agent or automation run is using it"
+    except Exception as e:      # noqa: BLE001
+        logger.info(f"[codex-gpt] process check of {profile} failed: {e}")
+        return "TubeCLI could not check whether an agent runs on it"
+    try:
+        from tubecli.core import account_login as AL
+        for job in list(AL._JOBS.values()):
+            if job.get("status") in ("queued", "running") and any(
+                    r.get("profile") == profile and r.get("status") == "running" for r in job.get("accounts") or []):
+                return "browser_login is signing an account in on it"
+    except Exception:      # noqa: BLE001
+        pass
+    try:
+        from tubecli.core import studio_upload as SU
+        job = SU.running_on(profile)
+        if job and job.get("id") != skip_upload:
+            return "youtube_studio_upload is uploading a video with it"
+    except Exception:      # noqa: BLE001
+        pass
+    return ""
+
+
+def close_check(profile: Any, grant: Any) -> Tuple[bool, str]:
+    """(đóng luôn được, lý do). True khi chính kết nối `grant` mở hồ sơ bằng browser_open/browser_goto (hay
+    youtube_studio_upload) và không còn việc nào khác chạy trên nó — hoặc hồ sơ chẳng mở (đóng = không làm gì)."""
+    who = mcp_opener(grant)
+    if not who:
+        return False, "only a profile this connection opened can be closed without approval"
+    profile = str(profile or "")
+    from tubecli.extensions.browser import routes as br
+    holder = br.preview_holder(profile, reap=False)
+    if not holder:
+        if br.is_profile_running(profile):
+            return False, "it is open in a browser this connection did not open"
+        return True, "it is not open"
+    if holder.get("opened_by") != who:
+        return False, f"it was opened by {_opener_label(holder.get('opened_by'))}, not by this connection"
+    busy = busy_reason(profile)
+    if busy:
+        return False, busy
+    return True, "this connection opened it and nothing else is running on it"
+
+
+async def _open_profile(kit, profile: str, url: str, ctx) -> Tuple[Any, str]:
+    """Mở live view của hồ sơ → (kết quả, lỗi). Kết nối claude.ai ghi opened_by = mcp:<grant> vào phiên."""
+    who = mcp_opener((ctx or {}).get("grant"))
+    if who:
+        try:
+            res = await kit["launch_preview"](kit["body"]({"profile": profile, "url": url, "force": True,
+                                                           "opened_by": who}))
+        except Exception as e:      # noqa: BLE001
+            return None, kit["detail"](e)
+    else:
+        res, err = await kit["launch"](profile, url)
+        if err:
+            return None, err
+    if isinstance(res, dict) and res.get("ok") is False:          # preflight từ chối (đang bận, thiếu RAM…)
+        return None, str(res.get("message") or res.get("message_vi") or res.get("reason") or "refused")[:300]
+    return res, ""
+
+
 async def t_browser_open(args, ctx):
     kit = browser_kit()
     profile = _profile(args)
     url = _url_prepare(args, required=False)
     if not await kit["exists"](profile):
         raise ToolError(f'No browser profile named "{profile}" — browser_profiles lists them')
-    res, err = await kit["launch"](profile, url)
+    res, err = await _open_profile(kit, profile, url, ctx)
     if err:
         raise ToolError(f'Could not open "{profile}": {err}')
     return text_result(f'Opened browser profile "{profile}" at {url or "its start page"}. The owner can watch it live. '
@@ -587,7 +684,7 @@ async def t_browser_goto(args, ctx):
     url = _url_prepare(args, required=True)
     port = await asyncio.to_thread(kit["port_for"], profile)
     if not port:
-        return await t_browser_open({"profile": profile, "url": url}, ctx)
+        return await t_browser_open({"profile": profile, "url": url}, ctx)      # ctx mang grant → mcp:<grant>
     try:
         res = await kit["control"](int(port), "navigate", kit["body"]({"url": url}))
     except Exception as e:
@@ -699,13 +796,18 @@ async def t_browser_nav(args, ctx):
 async def t_browser_close(args, ctx):
     kit = browser_kit()
     profile = _profile(args)
+    # Hồ sơ của chính kết nối (close_check) → đóng nhẹ (force=False): không quét-giết Chromium ngoài sổ trên thư mục
+    # đó — thứ ấy không phải kết nối này mở. Đường chủ đã duyệt / Codex GPT giữ dọn triệt để như cũ.
+    own, why = await asyncio.to_thread(close_check, profile, (ctx or {}).get("grant"))
     try:
-        res = await kit["stop"](kit["stop_req"](profile=profile, force=True))
+        res = await kit["stop"](kit["stop_req"](profile=profile, force=not own))
     except Exception as e:
         raise ToolError(f'Could not close "{profile}": {kit["detail"](e)}')
-    if isinstance(res, dict) and res.get("status") == "stopped":
-        return text_result(f'Closed browser profile "{profile}".')
-    return text_result(f'"{profile}" was not running.')
+    closed = isinstance(res, dict) and res.get("status") == "stopped"
+    out = {"profile": profile, "closed": closed,
+           "reason": ((why if own else "the owner approved it") if closed else "it was not running")}
+    head = f'Closed browser profile "{profile}".' if closed else f'"{profile}" was not running — nothing to close.'
+    return text_result(head + "\n" + _dump(out))
 
 
 def _browser_summary(args):
@@ -1372,6 +1474,42 @@ async def t_browser_login(args, ctx):
         f"Follow it with browser_login_status (job_id \"{job['id']}\").\n" + _dump(AL.summary(job)))
 
 
+async def t_youtube_studio_upload(args, ctx):
+    from tubecli.core import studio_upload as SU
+    kit = browser_kit()
+    profile = _profile(args)
+    if not await kit["exists"](profile):
+        raise ToolError(f'No browser profile named "{profile}" — browser_profiles lists them')
+    busy = await asyncio.to_thread(busy_reason, profile)
+    if busy:
+        raise ToolError(f'"{profile}" is busy: {busy}. Wait for it to finish, then try again.')
+    try:
+        job = SU.start(profile, args.get("video_path"), args.get("title"), args.get("description"),
+                       args.get("privacy"), args.get("channel_id"), args.get("thumbnail_path"),
+                       args.get("close_after") is not False, (ctx or {}).get("grant"))
+    except SU.UploadRefused as e:
+        raise ToolError(str(e)) from None
+    return text_result(
+        f"Upload {job['id']} started in the background: YouTube Studio opens in \"{profile}\" (the owner can watch "
+        f"the live view), the video is uploaded and published, its link is read, then the profile is "
+        f"{'closed' if job['close_after'] else 'left open'}. It takes a few minutes — follow it with "
+        f"youtube_studio_upload_status (job_id \"{job['id']}\").\n" + _dump(SU.summary(job)))
+
+
+async def t_youtube_studio_upload_status(args, ctx):
+    from tubecli.core import studio_upload as SU
+    try:
+        job = SU.get(_str(args, "job_id", False, 40))
+    except SU.UploadRefused as e:
+        raise ToolError(str(e)) from None
+    out = _dump(SU.summary(job))
+    if job.get("status") != "finished":
+        out += "\nStill running — call youtube_studio_upload_status again in about 30 seconds."
+    elif not job.get("closed") and job.get("close_reason"):
+        out += ("\nThe profile was NOT closed (see close_reason). If you are done with it, call browser_close.")
+    return text_result(out)
+
+
 async def t_browser_login_status(args, ctx):
     from tubecli.core import account_login as AL
     _kc_store()
@@ -1838,7 +1976,32 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
          ["goal"], t_board_create, write=True, summary=_board_summary, prepare=_create_args),
     Tool("browser_profiles", "List TubeCLI browser profiles (anti-detect, with saved logins) and which are open.",
          {}, [], t_browser_profiles),
-    Tool("browser_open", "Open a browser profile (optionally at a URL) with a live view the owner can watch.",
+    Tool("youtube_studio_upload", "Upload and publish ONE video to YouTube through YouTube Studio in a browser profile "
+         "signed in to the channel's Google account (e.g. a profile browser_login made) — the same upload script "
+         "TubeCLI's Content Video tasks use, in a live view the owner can watch. Use it instead of clicking through "
+         "Studio with browser_click. After the video link is read the profile is closed (close_after, default true); "
+         "if the upload fails or no link is read it stays open so the owner can see why. Runs in the background — "
+         "follow it with youtube_studio_upload_status. The video (and thumbnail) must be a file inside TubeCLI's data "
+         "folder. Needs TubeCLI 2026.08.09.260.",
+         {"profile": P,
+          "video_path": {**S, "description": "video file on the server, absolute or relative to TubeCLI's data folder"},
+          "title": {**S, "description": "video title (max 100 characters)"},
+          "description": {**S, "description": "video description (max 5000 characters)"},
+          "privacy": {"type": "string", "enum": ["public", "unlisted", "private"]},
+          "channel_id": {**S, "description": "UC… id of the channel to upload to when the account has several "
+                                             "(youtube_channels / channel_find); default = the account's current channel"},
+          "thumbnail_path": {**S, "description": "custom thumbnail image on the server (optional; verified channels)"},
+          "close_after": {"type": "boolean", "description": "close the profile after the video link is read "
+                                                            "(default true)"}},
+         ["profile", "video_path", "title", "privacy"], t_youtube_studio_upload, write=True,
+         summary=lambda a: f"upload \"{str(a.get('title') or '')[:100]}\" ({a.get('privacy', '')}) via "
+                           f"{a.get('profile', '')}", prepare=lambda a: _profile(a)),
+    Tool("youtube_studio_upload_status", "Progress and result of a youtube_studio_upload run: stage, published or "
+         "not, the video link, warnings, and whether the profile was closed (closed + close_reason).",
+         {"job_id": {**S, "description": "id from youtube_studio_upload (default: the latest)"}},
+         [], t_youtube_studio_upload_status),
+    Tool("browser_open", "Open a browser profile (optionally at a URL) with a live view the owner can watch. A profile "
+         "this connection opened can later be closed with browser_close without the owner's approval.",
          {"profile": P, "url": {**S, "description": "http(s) URL (optional)"}}, ["profile"], t_browser_open, write=True,
          summary=_browser_summary, prepare=lambda a: (_profile(a), _url_prepare(a, False))),
     Tool("browser_goto", "Navigate an open browser profile to a URL (opens the profile first if needed).",
@@ -1861,7 +2024,10 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
     Tool("browser_nav", "Go back, forward or reload in an open profile.",
          {"profile": P, "action": {"type": "string", "enum": ["back", "forward", "reload"]}}, ["profile", "action"],
          t_browser_nav, write=True, summary=_browser_summary, prepare=_nav_args),
-    Tool("browser_close", "Close a browser profile.", {"profile": P}, ["profile"], t_browser_close, write=True,
+    Tool("browser_close", "Close a browser profile. A profile this connection opened (browser_open, browser_goto, "
+         "youtube_studio_upload) with nothing else running on it closes at once; any other profile waits for the "
+         "owner's approval. The result says closed true/false and why.",
+         {"profile": P}, ["profile"], t_browser_close, write=True,
          summary=_browser_summary, prepare=lambda a: _profile(a)),
     Tool("town_agent_offer", "Put a TubeCLI agent on Agent Town (the public map at cloud.tubecreate.com) or change / take "
          "down what it offers: chat skills, browser rental, template-video jobs, ad videos from photos. Read "
