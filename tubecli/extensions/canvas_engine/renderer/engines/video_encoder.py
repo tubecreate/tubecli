@@ -536,6 +536,62 @@ async def _ensure_canvas():
     return nm
 
 
+FONTCONFIG_CACHE = "edu_fontconfig_cache"      # cùng thư mục canvas_renderer.js setupFontconfig() ghi (os.tmpdir())
+
+
+def windows_font_conf(app_dir) -> str:
+    """Nội dung fonts.conf cho Windows — GIỐNG HỆT canvas_renderer.js setupFontconfig(): static/ của bộ dựng + phông
+    Windows + bí danh sans-serif → Be Vietnam Pro."""
+    import tempfile
+    static = os.path.abspath(os.path.join(str(app_dir), "static")).replace("\\", "/")
+    win = ((os.environ.get("WINDIR") or "C:/Windows").replace("\\", "/")) + "/Fonts"
+    cache = os.path.join(tempfile.gettempdir(), FONTCONFIG_CACHE).replace("\\", "/")
+    return ('<?xml version="1.0"?>\n'
+            '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n'
+            '<fontconfig>\n'
+            f'  <dir>{static}</dir>\n'
+            f'  <dir>{win}</dir>\n'
+            f'  <cachedir>{cache}</cachedir>\n'
+            '  <alias><family>sans-serif</family><prefer><family>Be Vietnam Pro</family><family>Arial</family>'
+            '<family>Segoe UI</family><family>Tahoma</family></prefer></alias>\n'
+            '  <alias><family>serif</family><prefer><family>Times New Roman</family><family>Georgia</family></prefer></alias>\n'
+            '  <alias><family>monospace</family><prefer><family>Consolas</family><family>Courier New</family></prefer></alias>\n'
+            '</fontconfig>\n')
+
+
+def windows_font_env(env: dict, app_dir, platform_nt: Optional[bool] = None) -> dict:
+    """Bật fontconfig cho bộ dựng trên Windows, ĐẶT TỪ TIẾN TRÌNH CHA (16/12/2026).
+
+    canvas_renderer.js đặt PANGOCAIRO_BACKEND=fc / FONTCONFIG_FILE bằng process.env trước khi nạp node-canvas, nhưng trên
+    Windows thư viện C của node-canvas 3.2.3 (pango/fontconfig) KHÔNG thấy biến đặt giữa chừng: đo trên máy dev, mọi chữ —
+    Be Vietnam Pro trong static/, phông đăng ký qua data/fonts.json, cả Tahoma — ra cùng một phông dự phòng «Sans». Đặt
+    sẵn trong env của tiến trình node thì phông ra đúng. Linux/macOS không đổi (setenv trong node có hiệu lực ở đó).
+    Env đã có FONTCONFIG_FILE (Content Studio đặt riêng cho bộ cảnh có phông của mẫu, hay người dùng tự đặt) → giữ."""
+    nt = (os.name == "nt") if platform_nt is None else bool(platform_nt)
+    if not nt or env.get("FONTCONFIG_FILE"):
+        return env
+    import tempfile
+    cache = os.path.join(tempfile.gettempdir(), FONTCONFIG_CACHE)
+    try:
+        os.makedirs(cache, exist_ok=True)
+        conf = os.path.join(cache, "fonts.conf")
+        xml = windows_font_conf(app_dir)
+        try:
+            with open(conf, encoding="utf-8") as fh:
+                same = fh.read() == xml
+        except OSError:
+            same = False
+        if not same:
+            with open(conf, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(xml)
+    except OSError as e:
+        logger.warning("fontconfig env skipped: %s", e)
+        return env
+    out = dict(env)
+    out.update(PANGOCAIRO_BACKEND="fc", FONTCONFIG_FILE=conf, FONTCONFIG_PATH=cache)
+    return out
+
+
 async def render_and_encode(
     script_path: str,
     timing_path: str,
@@ -588,6 +644,9 @@ async def render_and_encode(
 
     env = os.environ.copy()
     env["NODE_PATH"] = str(node_modules)
+    # Windows: bật fontconfig TỪ TIẾN TRÌNH CHA — đặt trong node (setupFontconfig) thì thư viện C không thấy, mọi phông
+    # rơi về «Sans» (xem windows_font_env).
+    env = windows_font_env(env, ext_dir)
     # Kho sprite của template (ui.sprite trong renderer)
     try:
         from config import TEMPLATE_CACHE_DIR

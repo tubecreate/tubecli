@@ -2,6 +2,17 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.261 — 2026-12-16
+
+### Canvas videos on Windows use their real fonts
+- On Windows the canvas renderer could not load any font it ships (Be Vietnam Pro, fonts added through
+  `renderer/data/fonts.json`, template fonts): every such text fell back to a generic «Sans» face. The renderer turned
+  on fontconfig from inside Node, which the font libraries never saw. TubeCLI now sets it when it starts the renderer,
+  so the fonts load. Templates that use Windows fonts (Segoe UI, Consolas) look the same as before.
+- If the renderer is started with its own font settings (Content Studio does this for templates that bring fonts), they
+  are kept.
+- Test: `tubecli/extensions/canvas_engine/tests/windows_fonts_test.py` 10/10, including a real measurement in Node.
+
 ## 2026.08.09.260 — 2026-12-14
 
 ### AI apps close the browser profiles they open
