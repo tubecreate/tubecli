@@ -62,6 +62,9 @@ PRESETS = {
         "tts_voice": "zh-TW-YunJheNeural", "clip_mode": "", "clip_max": 0, "subtitle_style": "capcut_bold",
         "subtitle_size": "medium", "cast": ["shen_boyang"], "cast_library": "auto",
         "content_dna": "talk-show-news-recap-zh-tw"}},
+    "Label Script": {"language": "en", "metadata": {
+        "render_engine": "canvas", "scene_kit": "t2:label_navy", "aspect_ratio": "16:9", "tts_engine": "edge",
+        "tts_voice": "en-US-AndrewNeural", "subtitle_style": ""}},
     "Stick Figures": {"language": "vi", "metadata": {
         "aspect_ratio": "9:16", "tts_engine": "capcut", "tts_voice": "BV075_streaming", "clip_mode": "important",
         "clip_max": 4, "hook_video": "muse", "image_models": {"hook": "gpt-image-2"}}},
@@ -235,6 +238,19 @@ ok('@router.post("/preview")' in src and '@router.post("/preview/check")' in src
 seg = src[src.index('@router.post("/preview")'):src.index("# ── File giọng của người dùng")]
 ok(seg.count("_deny_guests(request)") == 2, "guests are refused on both routes")
 ok("create_auto_task" not in seg and "create_plan_task" not in seg, "preview never creates a task")
+
+# ── D. mẫu dựng bằng mã (canvas t2:*) — 16/12/2026 #658 báo «AI vẽ ảnh: muse» / «Images + video clips» ─────────────
+MU.status = lambda quick=False: (_ for _ in ()).throw(AssertionError("Muse must not be asked for a code-only template"))
+RL = rows_of(PV.build_preview("a1", "Text.", {"preset": "Label Script"}, True))
+ok(RL["image_ai"]["value"] == "No AI pictures" and "drawn by code" in RL["image_ai"]["detail"], "t2 canvas: no AI pictures",
+   RL["image_ai"])
+ok(RL["media"]["value"] == "Animated scenes drawn by code" and "no video clips" in RL["media"]["detail"]
+   and "16:9" in RL["media"]["detail"], "t2 canvas: scenes drawn by code, no clips", RL["media"])
+CL = {x["key"]: x for x in PV.run_checks("a1", "Text.", {"preset": "Label Script"})["checks"]}
+ok(CL["image_ai"]["status"] == "ok" and "no image service" in CL["image_ai"]["detail"], "t2 canvas: image check passes without Muse",
+   CL["image_ai"])
+ok(not PV.code_only_kit({"render_engine": "canvas", "scene_kit": "chalk_text"}) and
+   not PV.code_only_kit({"scene_kit": "t2:x"}), "only canvas + t2:* counts as code-only")
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
