@@ -2,6 +2,19 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.262 — 2026-12-16
+
+### Animated scenes are written with the agent's AI
+- For templates drawn by code (Content Studio canvas templates such as Label Script), the step that writes the animated
+  scenes used Content Studio's own default AI instead of the agent's. When that AI was unavailable, the video failed
+  right after a finished storyboard. The scenes are now written with the agent's AI, like the storyboard; a model
+  picked in Retry still wins.
+
+### Preview of templates drawn by code
+- The video preview now says «No AI pictures» and «Animated scenes drawn by code» for these templates, instead of an
+  image AI and video clips they never use, and the image check no longer asks Muse.
+- Tests: `content_video_canvas_order_test` 13/13, `content_video_preview_test` 48/48.
+
 ## 2026.08.09.261 — 2026-12-16
 
 ### Canvas videos on Windows use their real fonts
