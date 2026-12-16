@@ -78,11 +78,20 @@ def _preset_fields(name: str) -> Tuple[Dict[str, Any], str]:
         return {}, str(e)[:300]
 
 
+def code_only_kit(meta: Dict[str, Any]) -> bool:
+    """Mẫu dựng HOÀN TOÀN bằng mã (bộ cảnh t2:* trên bộ dựng canvas — Label Script, Paper Brief…): không vẽ ảnh AI, không
+    quay clip. Bảng xem trước #658 (16/12/2026) báo «AI vẽ ảnh: muse · muse-image» / «Images + video clips» cho mẫu ấy."""
+    return (str(meta.get("render_engine") or "").lower() == "canvas"
+            and str(meta.get("scene_kit") or "").lower().startswith("t2:"))
+
+
 def _image_line(meta: Dict[str, Any], agent) -> Tuple[str, str, str]:
-    """(giá trị, chi tiết, nhà vẽ 'muse'|<provider>)."""
+    """(giá trị, chi tiết, nhà vẽ 'muse'|<provider>|'none')."""
     from tubecli.extensions.content_video import pipeline as P
     roles = meta.get("image_models") if isinstance(meta.get("image_models"), dict) else {}
     role_note = ", ".join(f"{k}: {v}" for k, v in roles.items() if v)
+    if code_only_kit(meta):
+        return "No AI pictures", "every scene is drawn by code from the template (titles, cards, numbers, charts)", "none"
     if meta.get("muse_only"):
         return "Muse", "This template draws every picture with Muse" + (f" ({role_note})" if role_note else ""), "muse"
     try:
@@ -100,6 +109,9 @@ def _image_line(meta: Dict[str, Any], agent) -> Tuple[str, str, str]:
 
 
 def _media_line(options: Dict[str, Any], meta: Dict[str, Any]) -> Tuple[str, str]:
+    if code_only_kit(meta):
+        aspect = str(meta.get("aspect_ratio") or options.get("aspect_ratio") or "")
+        return "Animated scenes drawn by code", "no AI pictures, no video clips" + (f"; frame {aspect}" if aspect else "")
     if str(options.get("scene_media") or "").strip().lower() == "stills":
         return "Still images only", "no video clips, not even the opening one (chosen in this form)"
     mode = str(meta.get("clip_mode") or "").strip().lower()
@@ -318,6 +330,8 @@ def check_text_ai(agent) -> Dict[str, Any]:
 
 def check_image_ai(meta: Dict[str, Any], agent) -> Dict[str, Any]:
     _, _, prov = _image_line(meta, agent)
+    if prov == "none":
+        return _check("image_ai", True, "this template draws nothing with AI — no image service needed", "—")
     if prov == "muse" or meta.get("muse_only"):
         from tubecli.core import muse
         st = muse.status(quick=True)
