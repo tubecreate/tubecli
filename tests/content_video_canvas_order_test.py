@@ -114,5 +114,33 @@ src = (ROOT / "tubecli" / "extensions" / "content_video" / "pipeline.py").read_t
 ok("if shots and _duplicate_ratio(shots) >= 0.3:" in src and '_delete(f"/api/v1/studio/episodes/{ep_id}/storyboards")' in src,
    "bước storyboard: đúp ≥ 30% ⇒ xoá sạch rồi cắt lại, không giữ một nửa")
 
+print("\nE. viết cảnh bằng model của AGENT (16/12/2026 #658: rơi về model mặc định của Studio đã hết quyền → 401)")
+bodies = []
+
+
+def fake_post_body(path, body, **k):
+    if path.endswith("/scenes/generate"):
+        bodies.append(dict(body))
+        return {"success": True, "shots": 3, "written": 3, "to_draw": 0, "no_draw": 3}
+    if path.endswith("/gen-images"):
+        return {"success": True, "task_id": "t3", "total": 0, "shots": 3, "with_prompt": 0, "no_prompt": 3}
+    return {}
+
+
+class _Agent:
+    id = "agent-123"
+
+
+P._post, P._get = fake_post_body, fake_get_canvas
+P._step_images({"episode_id": 9, "drama_id": 370, "agent": _Agent(), "_say": lambda *a: None}, {})
+ok(bodies and bodies[-1].get("agent_id") == "agent-123" and "ai_model" not in bodies[-1],
+   "không chọn model riêng ⇒ vẫn gửi agent_id (Studio dùng model của agent), không ai_model", bodies[-1:])
+P._step_images({"episode_id": 9, "drama_id": 370, "agent": _Agent(), "text_model_ref": "muse|muse-spark",
+                "_say": lambda *a: None}, {})
+ok(bodies[-1].get("agent_id") == "agent-123" and bodies[-1].get("ai_model") == "muse|muse-spark",
+   "Retry chọn model ⇒ agent_id + ai_model", bodies[-1:])
+P._step_images({"episode_id": 9, "drama_id": 370, "_say": lambda *a: None}, {})
+ok("agent_id" not in bodies[-1], "không có agent ⇒ không gửi agent_id rỗng", bodies[-1:])
+
 print(f"\n{PASS}/{PASS + FAIL} PASS" if not FAIL else f"\n{PASS}/{PASS + FAIL} PASS — {FAIL} HỎNG")
 sys.exit(1 if FAIL else 0)

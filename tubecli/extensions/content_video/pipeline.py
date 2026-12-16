@@ -4050,8 +4050,14 @@ def _step_images(state: Dict, options: Dict) -> None:
         # nhịp trống — nhịp trống ở đây là câu trơn hoặc hình kho, cố ý.
         state["_say"]("images", "running", "choosing pictures from the library before drawing anything")
         sg = {"overwrite": False}
+        # Cảnh viết bằng model của AGENT, như bước storyboard ngay trước (16/12/2026 #658: storyboard chạy muse-spark của
+        # agent, còn viết cảnh rơi về model mặc định của Studio «cx/gpt-5.5-review» đã hết quyền → 401, task hỏng sau 12
+        # phút storyboard). Retry chọn model riêng → kèm ai_model đè lên.
+        aid = str(getattr(state.get("agent"), "id", "") or "")
+        if aid:
+            sg["agent_id"] = aid
         if state.get("text_model_ref"):
-            sg.update(agent_id=str(getattr(state.get("agent"), "id", "") or ""), ai_model=state["text_model_ref"])
+            sg["ai_model"] = state["text_model_ref"]
         rep = _post(f"/api/v1/studio/episodes/{ep_id}/scenes/generate", sg,
                     timeout=TIMEOUTS["storyboard"] * 2) or {}
         if rep.get("ai_error"):
