@@ -122,6 +122,9 @@ DEFAULTS: Dict[str, Any] = {
     "capcut_email": "",                  # which stored CapCut account; "" = first enabled
     "title": "",
     "preset": "",              # Content Studio wizard preset name; "" = the agent's content_video_preset
+    # «Mẫu mở» (17/12/2026): look riêng của video trên mẫu dựng bằng code (Label Script…) — {accent, bar, bg, bgs,
+    # prefer, avoid, note}; "" / {} = đúng như mẫu. Content Studio tự lọc khoá lạ (scene_kits/t2.normalize_look).
+    "look": "",
     # rewrite | verbatim | reference — nguyên văn: đọc đúng bài dán, model chỉ tả hình; khác ngôn
     # ngữ mẫu thì dịch sát từng câu (write_script_verbatim). reference: bóc CẤU TRÚC của nguồn rồi
     # viết kịch bản MỚI — model viết không nhìn thấy câu gốc (build_blueprint).
@@ -2933,6 +2936,37 @@ def _scene_media_meta(options: Dict) -> Dict[str, Any]:
     wsz = str((options or {}).get("watermark_size") or "").strip().lower()
     if wsz in ("small", "medium", "large", "xlarge"):
         out["watermark_size"] = wsz
+    lk = task_look(options)
+    if lk:
+        out["kit_look"] = lk
+    return out
+
+
+_LOOK_KEYS = ("accent", "bar", "bg", "bgs", "prefer", "avoid", "note")
+
+
+def task_look(options: Dict) -> Dict[str, Any]:
+    """Tuỳ chọn `look` (dict hay chuỗi JSON) → dict chỉ còn khoá Content Studio hiểu; rác → {}.
+
+    User 17/12/2026: «template có thể thiết kế mở khi agents dùng mcp connect tạo video có thể dùng tuỳ biến thêm chứ
+    không làm giống hệt». Đi vào metadata.kit_look của dự án; Studio cũ không biết khoá này thì bỏ qua (video vẫn ra)."""
+    lk = (options or {}).get("look")
+    if isinstance(lk, str):
+        try:
+            lk = json.loads(lk) if lk.strip() else {}
+        except ValueError:
+            return {}
+    if not isinstance(lk, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for k in _LOOK_KEYS:
+        v = lk.get(k)
+        if isinstance(v, (list, tuple)):
+            v = [str(x)[:24] for x in v if str(x or "").strip()][:12]
+        elif v is not None:
+            v = " ".join(str(v).split())[:400 if k == "note" else 24]
+        if v:
+            out[k] = v
     return out
 
 
