@@ -2,6 +2,16 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.264 — 2026-12-17
+
+### Market: Update no longer gets stuck on a git error
+- Updating an extension from the Market page failed with «Git pull failed: fatal: not a git repository: (NULL)» when
+  the extension folder had a broken `.git` (empty or half-copied). A broken `.git` is now treated as "not installed
+  with git", so the Market installs the newer version over it.
+- When `git pull` itself fails (private repository without access, conflicts…), the Market page now falls back to
+  installing the Market version too, instead of stopping at the error.
+- Tests: `extension_hot_reload_test` 34/34, `security_gate_test` 100/100.
+
 ## 2026.08.09.263 — 2026-12-17
 
 ### Each video can have its own look on code-drawn templates
