@@ -2,6 +2,17 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.263 — 2026-12-17
+
+### Each video can have its own look on code-drawn templates
+- Content Video takes a `look` option (`accent`, `bar`, `bg`, `bgs`, `prefer`, `avoid`, `note`) in the chat action
+  `content_video_run` and in `POST /api/v1/content-video/run`. It goes into the Content Studio project as
+  `metadata.kit_look`, so templates drawn by code (Label Script and similar) can vary colours, backgrounds and the
+  scenes they lean on from one video to the next instead of all looking the same.
+- The Content Video guide (SKILL.md, read by AI apps through `tubecli_doc`) explains the option. Content Studio
+  2026.12.17 or newer uses it; older Content Studio ignores it and the video is made as before.
+- Tests: `content_video_scene_media_test` 26/26.
+
 ## 2026.08.09.262 — 2026-12-16
 
 ### Animated scenes are written with the agent's AI
