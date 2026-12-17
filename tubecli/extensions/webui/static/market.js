@@ -1316,10 +1316,14 @@ async function updateLocalItem(publicId, itemName, category = "extension") {
                     }
                 });
             }, 1000);
-        } else if (res.status === 400 && (data.detail === "Currently only extensions installed via Git can be updated." || 
-                                         data.message === "Currently only extensions installed via Git can be updated.")) {
-            // ZIP Fallback Update Overwrite
-            termLog("Extension was not installed via Git. Triggering Market ZIP Fallback Force Update...", '#ffaa00');
+        } else if (res.status === 400 && (data.detail === "Currently only extensions installed via Git can be updated." ||
+                                         data.message === "Currently only extensions installed via Git can be updated." ||
+                                         /^Git pull (failed|error)/.test(String(data.detail || data.message || '')))) {
+            // ZIP Fallback Update Overwrite — cả khi git pull lỗi (.git hỏng «not a git repository», repo riêng tư
+            // không có quyền…): trước 17/12/2026 nút Update kẹt mãi ở lỗi git dù Chợ có bản mới.
+            const why = String(data.detail || data.message || '');
+            termLog(/^Git pull/.test(why) ? `${why} — updating from the Market instead...`
+                                           : "Extension was not installed via Git. Triggering Market ZIP Fallback Force Update...", '#ffaa00');
             showToast('Fetching latest ZIP update from Market...', 'info');
             await installItem(publicId, itemName, category, true);
             btns.forEach((btn) => {
