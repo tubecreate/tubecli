@@ -128,6 +128,13 @@ function fakeSpawn(port, { delay = 50, exit = null } = {}) {
                 ps.includes('async function realViewport()') && ps.includes('window.innerWidth, height: window.innerHeight')
                 && (ps.match(/await realViewport\(\)/g) || []).length === 4 && !/viewportSize\(\)\) \|\| \{ width: 1280/.test(ps)
                 && !ps.includes('page.viewportSize() || { width: 1280'));
+            check('B4p live view theo tab thật: tab mở thoáng qua rồi đóng không chiếm khung; tab đang chiếu đóng → về tab còn lại; trang chết → chuyển',
+                ps.includes('if (np.isClosed()) { broadcastTabs(); return; }')
+                && ps.includes("const rest = context.pages().filter((x) => x !== p && !x.isClosed());")
+                && ps.includes('if (/closed/i.test(String(e && e.message))) {')
+                && (ps.match(/caret: 'initial', timeout: 4000 \}/g) || []).length === 2);
+            check('B4q trình duyệt gốc tắt Prerender2 (bấm tile NTP đổi target, Playwright mất dấu tab)',
+                eb.localArgs('D', {}, {}).includes('--disable-features=Prerender2'));
             check('B4o tab mới của trình duyệt ngoài không bị ép 1280x800',
                 ps.includes('if (!attachMode && !externalSession) p.setViewportSize({ width: 1280, height: 800 })'));
         }
