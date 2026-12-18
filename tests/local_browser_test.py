@@ -218,8 +218,9 @@ check("G5 proxy CÓ mật khẩu vẫn dùng được (ixBrowser tự đăng nh�
 _ix_calls.clear()
 r = client.post("/api/v1/browser/profiles", json={"name": "shop-02", "ixbrowser": True})
 pc = next((b for a_, b in _ix_calls if a_ == "profile-create"), {})
-check("G6 không nhóm → nhóm «TubeCLI»; không proxy → proxy_mode 3",
-      ("group-create", {"title": "TubeCLI", "sort": 0}) in _ix_calls and (pc.get("proxy_config") or {}).get("proxy_mode") == 3,
+check("G6 không nhóm → nhóm «TubeCLI»; không proxy → chế độ tuỳ chỉnh «direct» (mode 3 là proxy đã mua, đòi proxy_id)",
+      ("group-create", {"title": "TubeCLI", "sort": 0}) in _ix_calls
+      and pc.get("proxy_config") == {"proxy_mode": 2, "proxy_type": "direct"},
       _ix_calls)
 AL.IX_CALL = lambda a_, b_: (_ for _ in ()).throw(AL.LoginRefused("ixBrowser does not answer at x — open the ixBrowser app"))
 r = client.post("/api/v1/browser/profiles", json={"name": "shop-03", "ixbrowser": True})

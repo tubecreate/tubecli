@@ -127,7 +127,7 @@ probes.clear()
 AL.PROXY_IS_SOCKS5 = lambda h, p: probes.append(1) or True
 c = AL._ix_proxy_config("http://u:p@10.0.0.3:3128")
 check("B3 có ghi giao thức ⇒ theo đó, không thăm dò", c["proxy_type"] == "http" and not probes, c)
-check("B4 không proxy ⇒ kết nối thẳng", AL._ix_proxy_config("") == {"proxy_mode": 3})
+check("B4 không proxy ⇒ kết nối thẳng", AL._ix_proxy_config("") == {"proxy_mode": 2, "proxy_type": "direct"})
 try:
     AL._ix_proxy_config("not a proxy")
     check("B5 proxy hỏng ⇒ từ chối", False)

@@ -30,7 +30,7 @@ PROVIDERS = ("auto", "tubecli", "ixbrowser")
 MAX_ACCOUNTS = 50
 NODE_TIMEOUT_S = 7 * 60          # account_login.mjs tự bỏ ở 6 phút
 IX_DEFAULT_API = "http://127.0.0.1:53200"
-IX_GOOGLE_SITE_ID = 21           # «Google» trong danh sách trang khởi đầu của ixBrowser
+IX_GOOGLE_SITE_ID = 21           # «trang tuỳ chỉnh» của ixBrowser (mở site_url) — SDK: DEFAULT_SITE_ID_CUSTOM_PAGE
 RESULT_MARK = "@@RESULT@@"
 _SENSITIVE = re.compile(r"secret|password|passwd|totp|2fa|otp|recovery|proxy", re.I)
 
@@ -163,7 +163,9 @@ PROXY_IS_SOCKS5: Callable[[str, int], bool] = _proxy_is_socks5
 def _ix_proxy_config(raw: str) -> Dict[str, Any]:
     raw = str(raw or "").strip()
     if not raw:
-        return {"proxy_mode": 3}                     # không proxy (kết nối thẳng)
+        # Không proxy = chế độ «tuỳ chỉnh» (2) kiểu «direct». proxy_mode 3 là «proxy ĐÃ MUA» của ixBrowser, đòi proxy_id
+        # (18/12/2026, thử thật: «Proxy id cannot be empty») — hằng số theo SDK chính thức ixbrowser-local-api 1.2.9.
+        return {"proxy_mode": 2, "proxy_type": "direct"}
     from tubecli.extensions.browser.routes import parse_proxy
     px = parse_proxy(raw if "://" in raw else "socks5://" + raw)
     if not px:
