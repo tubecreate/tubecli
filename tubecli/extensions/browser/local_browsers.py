@@ -30,7 +30,7 @@ _VERSION_DIR = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
 # Móc cho test.
 PLATFORM: Optional[str] = None
 EXISTS = os.path.isfile
-RUN = subprocess.run          # test thay được (đóng êm bằng taskkill)
+
 
 
 def _platform() -> str:
@@ -143,6 +143,31 @@ def describe(ext: dict) -> Dict[str, Any]:
     return {"label": label, "version": (hit or {}).get("version") or "", "installed": bool(hit)}
 
 
+def cdp_close(data_dir: str, timeout: float = 4.0) -> bool:
+    """Gửi CDP Browser.close tới trình duyệt chạy trên data_dir (cổng + đường ws đọc từ DevToolsActivePort) — Chrome thoát
+    êm, ghi exit_type Normal. True = đã gửi được."""
+    try:
+        with open(os.path.join(data_dir, "DevToolsActivePort"), encoding="utf-8") as f:
+            lines = f.read().split()
+        port, ws_path = int(lines[0]), lines[1]
+        if not (0 < port < 65536 and ws_path.startswith("/devtools/browser/")):
+            return False
+        from websockets.sync.client import connect
+        with connect(f"ws://127.0.0.1:{port}{ws_path}", open_timeout=timeout, close_timeout=1,
+                     max_size=None) as ws:
+            ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+            try:
+                ws.recv(timeout=timeout)
+            except Exception:      # noqa: BLE001 — trình duyệt đóng luôn kết nối là chuyện thường
+                pass
+        return True
+    except Exception:      # noqa: BLE001 — chưa có cổng / không nối được → để đường cưỡng bức lo
+        return False
+
+
+CDP_CLOSE = cdp_close          # test thay được
+
+
 def kill_session(sess: Optional[dict], profile_dir: str) -> bool:
     """Đóng trình duyệt gốc TubeCLI đã mở cho hồ sơ này: pid ghi trong phiên, và CHỈ khi tiến trình đó còn đúng là trình
     duyệt chạy trên thư mục dữ liệu của hồ sơ (pid có thể đã bị hệ điều hành cấp lại cho chương trình khác)."""
@@ -157,14 +182,12 @@ def kill_session(sess: Optional[dict], profile_dir: str) -> bool:
         if data_dir not in os.path.normcase(cmd):
             return False
         procs = p.children(recursive=True) + [p]
-        if (PLATFORM or sys.platform) == "win32":
-            # Đóng ÊM trước (taskkill không /F = lệnh đóng cửa sổ). terminate() trên Windows là tắt cưỡng bức → Chrome ghi
-            # «thoát không sạch» và lần mở sau hiện «Restore pages?» ngay trên màn hình người dùng.
+        # Đóng ÊM trước bằng CDP Browser.close. terminate() trên Windows là tắt cưỡng bức → Chrome ghi «thoát không sạch»
+        # và lần mở sau hiện «Restore pages?» ngay trên màn hình người dùng. (taskkill không /F thì Chrome lờ đi — đã thử.)
+        if CDP_CLOSE(os.path.join(profile_dir, DATA_DIR_NAME)):
             try:
-                RUN(["taskkill", "/PID", str(pid), "/T"], capture_output=True, timeout=10,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                psutil.wait_procs([p], timeout=5)
-            except Exception:      # noqa: BLE001 — không đóng êm được thì đi đường cưỡng bức bên dưới
+                psutil.wait_procs([p], timeout=6)
+            except Exception:      # noqa: BLE001
                 pass
         for q in procs:
             try:
