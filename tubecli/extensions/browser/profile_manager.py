@@ -386,8 +386,12 @@ def _engine_proxy(raw) -> str:
 
 
 def create_profile(name: str, proxy: str = "", browser_version: str = "latest", tags: List[str] = None,
-                   window_size: Dict[str, int] = None, chrome_version: str = "") -> Dict[str, Any]:
-    """Create a new browser profile folder with config."""
+                   window_size: Dict[str, int] = None, chrome_version: str = "",
+                   local_browser: str = "") -> Dict[str, Any]:
+    """Create a new browser profile folder with config.
+
+    local_browser (18/12/2026) = id trình duyệt GỐC của máy («chrome», «edge»…, local_browsers.json): hồ sơ chạy
+    chính trình duyệt đó với thư mục dữ liệu riêng, không nhân ShardX/BAS, không vân tay giả."""
     ensure_profiles_dir()
     safe_name = "".join(c for c in name if c.isalnum() or c in "_-")
     profile_path = os.path.join(PROFILES_DIR, safe_name)
@@ -395,7 +399,30 @@ def create_profile(name: str, proxy: str = "", browser_version: str = "latest", 
     if os.path.exists(profile_path):
         raise ValueError(f"Profile '{safe_name}' already exists")
 
+    external = None
+    if local_browser:
+        try:
+            from . import local_browsers as LB
+        except ImportError:
+            import local_browsers as LB  # type: ignore
+        external = LB.external_block(local_browser, safe_name)        # ValueError khi chưa cài — trước khi tạo thư mục
+
     os.makedirs(profile_path)
+
+    if external:
+        config = {
+            "created_at": datetime.now().isoformat(),
+            "tags": tags or ["Local", external["label"]],
+            "proxy": _engine_proxy(proxy),
+            "browser_version": f"local:{external['browser']}",
+            "chrome_version": "",
+            "window_size": window_size or {"width": 1920, "height": 1080},
+            "notes": "",
+            "blacklist": [],
+            "external": external,
+        }
+        _save_config(safe_name, config)
+        return {"name": safe_name, **config}
 
     if browser_version in ("default", "latest"):
         browser_version = resolve_default_browser_version()

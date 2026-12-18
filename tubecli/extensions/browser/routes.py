@@ -79,6 +79,9 @@ class ProfileCreateRequest(BaseModel):
     # Lấy proxy từ KHO thay cho chuỗi `proxy` (26/10/2026). Rỗng = nhập tay như cũ.
     proxy_kho: str = ""
     proxy_rotate_minutes: int = 0
+    # Trình duyệt GỐC của máy làm nhân (18/12/2026): «chrome», «edge», «brave», «vivaldi», «chromium» — xem
+    # GET /engine/versions → local_browsers. Rỗng = ShardX/BAS như cũ.
+    local_browser: str = ""
 
 class ProfileUpdateRequest(BaseModel):
     proxy: Optional[str] = None
@@ -184,6 +187,14 @@ async def api_create_profile(req: ProfileCreateRequest):
         if problem:
             raise HTTPException(400, problem)
         proxy = (pool.distribute(kho, 1) or [None])[0] or ""
+    local = (req.local_browser or "").strip()
+    if local:
+        from . import local_browsers as LB
+        if not LB.resolve(local):
+            raise HTTPException(400, f"{local} is not installed on this server")
+        problem = LB.proxy_problem(proxy)
+        if problem:
+            raise HTTPException(400, problem)
     try:
         # Map 'version' to 'browser_version' if needed
         version = req.version or req.browser_version
@@ -195,6 +206,7 @@ async def api_create_profile(req: ProfileCreateRequest):
             tags=req.tags,
             window_size=req.window_size,
             chrome_version=req.chrome_version or "",
+            **({"local_browser": local} if local else {}),
         )
     except ValueError as e:
         raise HTTPException(409, str(e))
@@ -252,6 +264,19 @@ async def api_update_profile(name: str, req: ProfileUpdateRequest):
             data["proxy_rotate_minutes"] = 0
     if "proxy_rotate_minutes" in data:
         data["proxy_rotate_minutes"] = pool.clamp_rotate(data["proxy_rotate_minutes"])
+    # Hồ sơ trình duyệt gốc (18/12/2026): nhân là chính trình duyệt trên máy — không đổi sang ShardX/BAS (và
+    # ngược lại: hồ sơ thường không đổi thành «local:» được, phải tạo hồ sơ mới); proxy có mật khẩu báo ngay lúc lưu.
+    from .profile_manager import get_profile as _gp
+    _ext = _external.external_of(_gp(name) or {})
+    if _ext and _ext.get("kind") == "local":
+        data.pop("browser_version", None)
+        if data.get("proxy"):
+            from . import local_browsers as LB
+            problem = LB.proxy_problem(data["proxy"])
+            if problem:
+                raise HTTPException(400, problem)
+    elif str(data.get("browser_version") or "").startswith("local:"):
+        raise HTTPException(400, "To use a browser installed on this server, create a new profile with it.")
     profile = await asyncio.to_thread(update_profile, name, **data)
     if not profile:
         raise HTTPException(404, f"Profile '{name}' not found")
@@ -1165,6 +1190,18 @@ def _close_external_if_ours(profile_name: str) -> bool:
         return False
 
 
+def _local_proxy_refusal(profile_name: str, ext: dict) -> Optional[dict]:
+    """Trình duyệt gốc: proxy có mật khẩu → không mở (mở là chạy bằng IP thật). Kho đổi proxy trước khi xét."""
+    _refresh_kho_proxy(profile_name)
+    from . import local_browsers as LB
+    from .profile_manager import get_profile
+    why = LB.proxy_problem((get_profile(profile_name) or {}).get("proxy"))
+    if not why:
+        return None
+    return {"code": "LOCAL_PROXY_UNSUPPORTED", "profile": str(profile_name),
+            "provider": ext.get("provider"), "message": why}
+
+
 def launch_refusal(profile_name: str) -> Optional[dict]:
     """Cùng một lời từ chối cho MỌI đường mở: /launch, live view, và lịch chạy.
 
@@ -1180,6 +1217,10 @@ def launch_refusal(profile_name: str) -> Optional[dict]:
         ext = None
     if ext:
         why = _external.probe(ext, timeout=1.5)
+        if not why and ext.get("kind") == "local":
+            refusal = _local_proxy_refusal(profile_name, ext)
+            if refusal:
+                return refusal
         if not why:
             return None
         return {
@@ -1517,6 +1558,15 @@ def _get_bas_key() -> str:
         return ""
 
 
+def _local_browsers_safe() -> list:
+    try:
+        from . import local_browsers as LB
+        return LB.detect()
+    except Exception as e:      # noqa: BLE001 — dò hỏng không được làm hỏng cả danh sách nhân
+        print(f"[browser] local browser detection failed: {e}")
+        return []
+
+
 @router.get("/engine/versions")
 async def api_get_engine_versions():
     def _fetch():
@@ -1725,6 +1775,8 @@ async def api_get_engine_versions():
                 # Phiên bản nhân ShardX đang phát hành + đã cài, để UI nói được
                 # "có bản mới" thay vì bắt người dùng tự đối chiếu số.
                 "engine_update": sx.check_update(),
+                # Trình duyệt GỐC cài trên máy (18/12/2026) — chọn được làm nhân khi tạo hồ sơ (local_browser).
+                "local_browsers": _local_browsers_safe(),
             }
             if not spec.supported:
                 result["platform_error"] = spec.reason
