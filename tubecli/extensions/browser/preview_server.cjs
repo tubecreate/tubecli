@@ -725,6 +725,24 @@ process.on('uncaughtException', (err) => {
         });
     }
 
+    // Kích thước khung trang THẬT. Trình duyệt ngoài (ixBrowser, trình duyệt gốc) và phiên xem ghép không bị ép viewport
+    // → page.viewportSize() = null; trước đây rơi về 1280x800 dù trang thật 1920x937, nên toạ độ chuột người xem gửi bị
+    // co 2/3 — bấm lệch, «không thao tác được» (18/12/2026). Đo innerWidth/innerHeight (cache 1 s, chờ tối đa 800 ms).
+    let _vpCache = null, _vpAt = 0, _vpPage = null;
+    async function realViewport() {
+        const set = page && page.viewportSize && page.viewportSize();
+        if (set) return set;
+        if (_vpCache && _vpPage === page && Date.now() - _vpAt < 1000) return _vpCache;
+        try {
+            const r = await Promise.race([
+                page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })),
+                new Promise((res) => setTimeout(() => res(null), 800)),
+            ]);
+            if (r && r.width > 0 && r.height > 0) { _vpCache = r; _vpAt = Date.now(); _vpPage = page; return r; }
+        } catch (e) {}
+        return (_vpPage === page && _vpCache) || { width: 1280, height: 800 };
+    }
+
     async function triggerImmediateFrame() {
         if (clients.size === 0 || !page) return;
         try {
@@ -733,7 +751,7 @@ process.on('uncaughtException', (err) => {
             // about the wire format, or a click would send a frame the client
             // cannot read. This one is never skipped: it exists precisely to
             // show the result of something the user just did.
-            const vp = page.viewportSize() || { width: 1280, height: 800 };
+            const vp = await realViewport();
             broadcast({ type: 'viewport', viewport: vp });
             broadcastFrame(buffer);
         } catch (e) {}
@@ -767,7 +785,7 @@ process.on('uncaughtException', (err) => {
                 idleTicks = 0;
 
                 // Viewport travels only when it changes, on the JSON channel.
-                const vp = page.viewportSize() || { width: 1280, height: 800 };
+                const vp = await realViewport();
                 const vpKey = `${vp.width}x${vp.height}`;
                 if (vpKey !== lastViewport) {
                     lastViewport = vpKey;
@@ -956,7 +974,7 @@ process.on('uncaughtException', (err) => {
                 try {
                     const b = JSON.parse(body || '{}');
                     if (req.url === '/click') {
-                        const vp = (page.viewportSize && page.viewportSize()) || { width: 1280, height: 720 };
+                        const vp = await realViewport();
                         const x = b.x != null ? b.x : (b.pctX || 0) * vp.width;
                         const y = b.y != null ? b.y : (b.pctY || 0) * vp.height;
                         if (b.dblclick) await page.mouse.click(x, y, { clickCount: 2 });
@@ -969,7 +987,7 @@ process.on('uncaughtException', (err) => {
                         // Đưa con trỏ tới đúng vị trí sharee đang trỏ (pctX/pctY) trước khi cuộn,
                         // để cuộn đúng phần tử dưới chuột (không cuộn ở vị trí cũ).
                         if (b.pctX != null || b.pctY != null) {
-                            const vp = (page.viewportSize && page.viewportSize()) || { width: 1280, height: 720 };
+                            const vp = await realViewport();
                             try { await page.mouse.move((b.pctX || 0) * vp.width, (b.pctY || 0) * vp.height); } catch (e) {}
                         }
                         await page.mouse.wheel(dx, dy).catch(async () => {

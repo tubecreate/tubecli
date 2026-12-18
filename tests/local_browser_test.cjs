@@ -122,6 +122,15 @@ function fakeSpawn(port, { delay = 50, exit = null } = {}) {
             check('B4m nối hỏng → false (đi đường cưỡng bức)', await eb.cdpClose(d, 500, DeadWS) === false);
             fs.rmSync(d, { recursive: true, force: true });
         }
+        {
+            const ps = fs.readFileSync(path.join(__dirname, '..', 'tubecli', 'extensions', 'browser', 'preview_server.cjs'), 'utf-8');
+            check('B4n live view: toạ độ theo khung trang THẬT (viewportSize null ở trình duyệt ngoài → đo innerWidth)',
+                ps.includes('async function realViewport()') && ps.includes('window.innerWidth, height: window.innerHeight')
+                && (ps.match(/await realViewport\(\)/g) || []).length === 4 && !/viewportSize\(\)\) \|\| \{ width: 1280/.test(ps)
+                && !ps.includes('page.viewportSize() || { width: 1280'));
+            check('B4o tab mới của trình duyệt ngoài không bị ép 1280x800',
+                ps.includes('if (!attachMode && !externalSession) p.setViewportSize({ width: 1280, height: 800 })'));
+        }
         check('B4f --version hỏng → "" (không ghi UA rác)', eb.headlessUserAgent('x', 'chrome', () => { throw new Error('x'); }) === ''
             && eb.headlessUserAgent('x', 'chrome', () => 'weird') === '');
     }
