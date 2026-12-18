@@ -96,6 +96,19 @@ function fakeSpawn(port, { delay = 50, exit = null } = {}) {
         const ua = eb.headlessUserAgent('x', 'edge', () => 'Microsoft Edge 159.0.4402.55 \n');
         check('B4e UA cho Linux ẩn lấy số bản lớn từ --version (Edge thêm Edg/)',
             ua === 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0', ua);
+        {
+            const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lb_prefs_'));
+            check('B4g chưa có Preferences (lần đầu) → không tạo gì', eb.markCleanExit(d) === false && !fs.existsSync(path.join(d, 'Default')));
+            fs.mkdirSync(path.join(d, 'Default'));
+            fs.writeFileSync(path.join(d, 'Default', 'Preferences'), JSON.stringify({ profile: { exit_type: 'Crashed', exited_cleanly: false, name: 'x' }, a: 1 }));
+            const changed = eb.markCleanExit(d);
+            const pr = JSON.parse(fs.readFileSync(path.join(d, 'Default', 'Preferences'), 'utf-8'));
+            check('B4h lần trước bị tắt cưỡng bức → ghi thoát sạch (không hiện «Restore pages?»), giữ các khoá khác',
+                changed && pr.profile.exit_type === 'Normal' && pr.profile.exited_cleanly === true && pr.profile.name === 'x' && pr.a === 1);
+            check('B4i đã sạch → không ghi lại', eb.markCleanExit(d) === false);
+            check('B4j cờ ẩn bong bóng khôi phục', eb.localArgs('D', {}, {}).includes('--hide-crash-restore-bubble'));
+            fs.rmSync(d, { recursive: true, force: true });
+        }
         check('B4f --version hỏng → "" (không ghi UA rác)', eb.headlessUserAgent('x', 'chrome', () => { throw new Error('x'); }) === ''
             && eb.headlessUserAgent('x', 'chrome', () => 'weird') === '');
     }

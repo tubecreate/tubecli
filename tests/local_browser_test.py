@@ -177,7 +177,12 @@ try:
           and other.poll() is None)
     with open(os.path.join(prof_dir, eb.SESSION_FILE), "w", encoding="utf-8") as f:
         json.dump({"kind": "local", "opened_by_tubecli": True, "pid_browser": proc.pid}, f)
+    _calls = []
+    LB.PLATFORM = "win32"
+    LB.RUN = lambda cmd, **k: _calls.append(cmd)            # không có cửa sổ để đóng êm → rơi xuống đường cưỡng bức
     check("F2 đúng tiến trình của hồ sơ → giết", eb.close_if_ours(prof_dir) is True)
+    check("F2b Windows: thử đóng ÊM trước (taskkill không /F), rồi mới cưỡng bức",
+          _calls == [["taskkill", "/PID", str(proc.pid), "/T"]], _calls)
     time.sleep(0.5)
     check("F3 … đã thoát, phiên dọn", proc.poll() is not None and eb.read_session(prof_dir) is None, proc.poll())
     with open(os.path.join(prof_dir, eb.SESSION_FILE), "w", encoding="utf-8") as f:
