@@ -240,15 +240,35 @@ function writeLocalSession(profileDir, ext, info) {
     });
 }
 
-async function killTree(pid, waitMs = 5000) {
+/** CDP Browser.close qua websocket ghi trong DevToolsActivePort (WebSocket có sẵn từ Node 22). true = đã gửi. */
+function cdpClose(dataDir, timeoutMs = 3000, WS = globalThis.WebSocket) {
+    return new Promise((resolve) => {
+        let lines;
+        try { lines = fs.readFileSync(path.join(dataDir, 'DevToolsActivePort'), 'utf-8').split(/\s+/); } catch (e) { return resolve(false); }
+        const port = parseInt(lines[0], 10);
+        if (!WS || !(port > 0 && port < 65536) || !String(lines[1] || '').startsWith('/devtools/browser/')) return resolve(false);
+        let done = false;
+        const finish = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+        const timer = setTimeout(() => finish(false), timeoutMs);
+        try {
+            const ws = new WS(`ws://127.0.0.1:${port}${lines[1]}`);
+            ws.onopen = () => { try { ws.send(JSON.stringify({ id: 1, method: 'Browser.close' })); finish(true); } catch (e) { finish(false); } };
+            ws.onerror = () => finish(false);
+        } catch (e) { finish(false); }
+    });
+}
+
+async function killTree(pid, waitMs = 5000, dataDir = null) {
     if (!pidAlive(pid)) return false;
     try {
-        if (process.platform === 'win32') {
-            // Đóng ÊM trước (taskkill không /F = gửi lệnh đóng cửa sổ): tắt cưỡng bức làm Chrome ghi «thoát không sạch» →
-            // lần mở sau hiện bong bóng «Restore pages? Chrome didn't shut down correctly» ngay trên màn hình người dùng.
-            await new Promise((r) => execFile('taskkill', ['/PID', String(pid), '/T'], { windowsHide: true }, () => r()));
+        // Đóng ÊM trước bằng CDP Browser.close: tắt cưỡng bức làm Chrome ghi «thoát không sạch» → lần mở sau hiện bong bóng
+        // «Restore pages? Chrome didn't shut down correctly» ngay trên màn hình người dùng. (taskkill không /F: Chrome lờ đi.)
+        if (dataDir && await cdpClose(dataDir)) {
             for (let t = 0; t < waitMs && pidAlive(pid); t += 250) await new Promise((r) => setTimeout(r, 250));
-            if (pidAlive(pid)) execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+            if (!pidAlive(pid)) return true;
+        }
+        if (process.platform === 'win32') {
+            execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
         } else {
             try { process.kill(-pid, 'SIGTERM'); } catch (e) { process.kill(pid, 'SIGTERM'); }
         }
@@ -278,7 +298,7 @@ async function closeLocal(ext, profileDir, opts = {}) {
     try {
         const port = readActivePort(path.join(profileDir, LOCAL_DATA_DIR));
         if (!(port && await portAlive(port))) return false;
-        if (!(await killTree(sess.pid_browser))) return false;
+        if (!(await killTree(sess.pid_browser, 5000, path.join(profileDir, LOCAL_DATA_DIR)))) return false;
         log(`[Local] Đã đóng ${ext.label || ext.browser} của hồ sơ.`);
         return true;
     } finally {
@@ -495,5 +515,5 @@ async function connectExternal(chromium, ext, profileDir, opts = {}) {
 module.exports = {
     externalOf, readConfig, openExternal, closeExternal, closeIfOurs, connectExternal,
     findOpened, readSession, normalizeCdp, ExternalBrowserError, SESSION_FILE,
-    resolveLocal, openLocal, closeLocal, localArgs, readActivePort, LOCAL_DATA_DIR, hasDisplay, headlessUserAgent, markCleanExit,
+    resolveLocal, openLocal, closeLocal, localArgs, readActivePort, LOCAL_DATA_DIR, hasDisplay, headlessUserAgent, markCleanExit, cdpClose,
 };

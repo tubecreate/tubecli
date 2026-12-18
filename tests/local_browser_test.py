@@ -161,6 +161,17 @@ ref = br.launch_refusal("chrome1")
 check("E3 trình duyệt đã gỡ → từ chối kèm lý do", (ref or {}).get("code") == "EXTERNAL_UNREACHABLE"
       and "not installed" in (ref or {}).get("message", ""), ref)
 
+# ════ F0. cdp_close: không có DevToolsActivePort / file rác → False, không treo ════
+_d = tempfile.mkdtemp(dir=_tmp)
+check("F0a chưa có DevToolsActivePort → False", LB.cdp_close(_d) is False)
+with open(os.path.join(_d, "DevToolsActivePort"), "w") as f:
+    f.write("abc\n/x\n")
+check("F0b file rác → False", LB.cdp_close(_d) is False)
+with open(os.path.join(_d, "DevToolsActivePort"), "w") as f:
+    f.write("1\n/devtools/browser/zzz\n")                 # cổng 1: không ai nghe
+_t0 = time.time()
+check("F0c cổng chết → False nhanh", LB.cdp_close(_d, timeout=2) is False and time.time() - _t0 < 5)
+
 # ════ F. đóng đúng tiến trình ════
 LB.EXISTS = _real_exists
 prof_dir = os.path.join(_tmp, "killme")
@@ -178,11 +189,10 @@ try:
     with open(os.path.join(prof_dir, eb.SESSION_FILE), "w", encoding="utf-8") as f:
         json.dump({"kind": "local", "opened_by_tubecli": True, "pid_browser": proc.pid}, f)
     _calls = []
-    LB.PLATFORM = "win32"
-    LB.RUN = lambda cmd, **k: _calls.append(cmd)            # không có cửa sổ để đóng êm → rơi xuống đường cưỡng bức
+    LB.CDP_CLOSE = lambda d: (_calls.append(d), False)[1]   # tiến trình giả không có CDP → rơi xuống đường cưỡng bức
     check("F2 đúng tiến trình của hồ sơ → giết", eb.close_if_ours(prof_dir) is True)
-    check("F2b Windows: thử đóng ÊM trước (taskkill không /F), rồi mới cưỡng bức",
-          _calls == [["taskkill", "/PID", str(proc.pid), "/T"]], _calls)
+    check("F2b thử đóng ÊM bằng CDP Browser.close trên đúng thư mục dữ liệu trước, rồi mới cưỡng bức",
+          _calls == [data_dir], _calls)
     time.sleep(0.5)
     check("F3 … đã thoát, phiên dọn", proc.poll() is not None and eb.read_session(prof_dir) is None, proc.poll())
     with open(os.path.join(prof_dir, eb.SESSION_FILE), "w", encoding="utf-8") as f:

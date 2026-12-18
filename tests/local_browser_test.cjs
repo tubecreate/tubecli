@@ -109,6 +109,19 @@ function fakeSpawn(port, { delay = 50, exit = null } = {}) {
             check('B4j cờ ẩn bong bóng khôi phục', eb.localArgs('D', {}, {}).includes('--hide-crash-restore-bubble'));
             fs.rmSync(d, { recursive: true, force: true });
         }
+        {
+            const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lb_cdp_'));
+            check('B4k cdpClose: chưa có DevToolsActivePort → false', await eb.cdpClose(d, 500, class {}) === false);
+            fs.writeFileSync(path.join(d, 'DevToolsActivePort'), '9333\n/devtools/browser/abc\n');
+            const sent = []; let url = '';
+            class FakeWS { constructor(u) { url = u; setTimeout(() => this.onopen && this.onopen(), 5); } send(m) { sent.push(JSON.parse(m)); } }
+            const ok = await eb.cdpClose(d, 500, FakeWS);
+            check('B4l cdpClose gửi Browser.close đúng websocket của hồ sơ', ok === true && url === 'ws://127.0.0.1:9333/devtools/browser/abc'
+                && sent.length === 1 && sent[0].method === 'Browser.close', JSON.stringify({ ok, url, sent }));
+            class DeadWS { constructor() { setTimeout(() => this.onerror && this.onerror(), 5); } send() {} }
+            check('B4m nối hỏng → false (đi đường cưỡng bức)', await eb.cdpClose(d, 500, DeadWS) === false);
+            fs.rmSync(d, { recursive: true, force: true });
+        }
         check('B4f --version hỏng → "" (không ghi UA rác)', eb.headlessUserAgent('x', 'chrome', () => { throw new Error('x'); }) === ''
             && eb.headlessUserAgent('x', 'chrome', () => 'weird') === '');
     }
