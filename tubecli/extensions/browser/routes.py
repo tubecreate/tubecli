@@ -1190,6 +1190,20 @@ def _close_external_if_ours(profile_name: str) -> bool:
         return False
 
 
+def _close_local_first(profile_name: str) -> bool:
+    """Trình duyệt GỐC: đóng êm (CDP Browser.close) TRƯỚC khi giết cây tiến trình preview — Chrome là con của node preview,
+    taskkill /T /F cuốn luôn nó → ghi «thoát không sạch» (bong bóng «Restore pages?»), cookie/phiên vừa ghi có thể mất.
+    Hồ sơ khác (ShardX/BAS/ixBrowser) giữ nguyên thứ tự cũ."""
+    try:
+        from .profile_manager import get_profile
+        ext = _external.external_of(get_profile(profile_name) or {})
+    except Exception:
+        return False
+    if not ext or ext.get("kind") != "local":
+        return False
+    return _close_external_if_ours(profile_name)
+
+
 def _local_proxy_refusal(profile_name: str, ext: dict) -> Optional[dict]:
     """Trình duyệt gốc: proxy có mật khẩu → không mở (mở là chạy bằng IP thật). Kho đổi proxy trước khi xét."""
     _refresh_kho_proxy(profile_name)
@@ -1396,6 +1410,10 @@ def stop_preview_for_profile(profile: str) -> bool:
 async def api_stop_browser(req: StopRequest):
     from .process_manager import browser_process_manager, force_kill_profile
     stopped = False
+
+    # 0. Trình duyệt gốc: đóng êm trước, kẻo bước 2 (taskkill /T /F node preview) giết cưỡng bức nó.
+    if await asyncio.to_thread(_close_local_first, req.profile):
+        stopped = True
 
     # 1. Stop normal browser process
     if browser_process_manager.stop_by_profile(req.profile):
@@ -3528,6 +3546,8 @@ async def stop_preview(request: Request):
                     info = _preview_processes.pop(sid, None)
                     break
     if info:
+        if info.get("profile") and not info.get("attach"):
+            await asyncio.to_thread(_close_local_first, info["profile"])   # trình duyệt gốc: đóng êm trước khi giết cây
         try:
             # Kill process tree on Windows/Linux
             import platform

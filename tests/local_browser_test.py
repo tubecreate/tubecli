@@ -141,6 +141,20 @@ LB.detect = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
 check("D10 dò hỏng → [] (không làm hỏng danh sách nhân)", br._local_browsers_safe() == [])
 LB.detect = _real_detect
 
+# ════ D11. /stop: trình duyệt gốc đóng êm TRƯỚC khi giết cây preview (taskkill /T /F cuốn luôn Chrome) ════
+_order = []
+_real_close, _real_spfp = br._close_external_if_ours, br.stop_preview_for_profile
+br._close_external_if_ours = lambda prof: (_order.append(("close", prof)), True)[1]
+br.stop_preview_for_profile = lambda prof: (_order.append(("kill_preview", prof)), False)[1]
+r = client.post("/api/v1/browser/stop", json={"profile": "chrome1"})
+check("D11 hồ sơ gốc: đóng êm trước khi giết preview", r.status_code == 200
+      and _order[:2] == [("close", "chrome1"), ("kill_preview", "chrome1")], (r.text, _order))
+_order.clear()
+client.post("/api/v1/browser/stop", json={"profile": "shardx1"})
+check("D12 hồ sơ ShardX: thứ tự cũ (giết preview trước, không đóng sớm)",
+      _order and _order[0] == ("kill_preview", "shardx1"), _order)
+br._close_external_if_ours, br.stop_preview_for_profile = _real_close, _real_spfp
+
 # ════ E. launch_refusal ════
 check("E1 hồ sơ gốc đã cài, proxy ổn → mở được", br.launch_refusal("chrome1") is None, br.launch_refusal("chrome1"))
 p = pm.get_profile("chrome1")
