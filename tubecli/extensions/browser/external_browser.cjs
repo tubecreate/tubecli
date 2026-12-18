@@ -33,7 +33,7 @@ const path = require('path');
 const http = require('http');
 const net = require('net');
 const os = require('os');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 
 const SESSION_FILE = 'external_session.json';
 
@@ -118,6 +118,24 @@ function readActivePort(dataDir) {
     } catch (e) { return null; }
 }
 
+/** Máy có màn hình để mở cửa sổ thật? Windows/macOS luôn có; Linux cần DISPLAY hoặc WAYLAND_DISPLAY. */
+function hasDisplay(platform, env) {
+    if (platform === 'win32' || platform === 'darwin') return true;
+    return !!(env && (env.DISPLAY || env.WAYLAND_DISPLAY));
+}
+
+/** UA của bản không màn hình (Linux) bỏ chữ «Headless»: lấy số phiên bản lớn từ `<exe> --version`. Hỏng → ''. */
+function headlessUserAgent(exe, browserId, run = execFileSync) {
+    try {
+        const out = String(run(exe, ['--version'], { timeout: 5000, encoding: 'utf-8', windowsHide: true }) || '');
+        const m = out.match(/(\d+)\.\d+\.\d+/);
+        if (!m) return '';
+        const major = m[1];
+        return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
+            + (browserId === 'edge' ? ` Edg/${major}.0.0.0` : '');
+    } catch (e) { return ''; }
+}
+
 function localArgs(dataDir, cfg, opts = {}) {
     const args = [`--user-data-dir=${dataDir}`, '--remote-debugging-port=0', '--no-first-run',
         '--no-default-browser-check',
@@ -138,7 +156,18 @@ function localArgs(dataDir, cfg, opts = {}) {
     }
     const ws = cfg && cfg.window_size;
     if (ws && ws.width > 0 && ws.height > 0) args.push(`--window-size=${Math.round(ws.width)},${Math.round(ws.height)}`);
-    if (opts.headless) args.push('--headless=new');
+    if (opts.headless) {
+        if (hasDisplay(opts.platform || process.platform, opts.env || process.env)) {
+            // Chạy ẩn THẬT thì UA lộ «HeadlessChrome» (và brand trong userAgentData) — trang nhận ra ngay. Máy có màn
+            // hình: chạy có cửa sổ thật nhưng đặt ngoài màn hình, không cho Chrome ngủ khi cửa sổ bị che (live view vẫn có hình).
+            // Không dùng -32000: Windows coi toạ độ đó là cửa sổ thu nhỏ → ngừng vẽ.
+            args.push('--window-position=-10000,-10000', '--disable-backgrounding-occluded-windows',
+                '--disable-renderer-backgrounding', '--disable-background-timer-throttling');
+        } else {
+            args.push('--headless=new');                               // Linux không màn hình: không còn cách khác
+            if (opts.userAgent) args.push(`--user-agent=${opts.userAgent}`);
+        }
+    }
     return args;
 }
 
@@ -168,7 +197,11 @@ async function openLocal(ext, profileDir, opts = {}) {
     }
     try { fs.unlinkSync(path.join(dataDir, 'DevToolsActivePort')); } catch (e) {}
     const cfg = readConfig(profileDir);
-    const args = localArgs(dataDir, cfg, opts);
+    const lopts = { ...opts };
+    if (opts.headless && !lopts.userAgent && !hasDisplay(opts.platform || process.platform, opts.env || process.env)) {
+        lopts.userAgent = headlessUserAgent(hit.exe, ext.browser, opts.execFileSync);
+    }
+    const args = localArgs(dataDir, cfg, lopts);
     log(`[Local] Mở ${hit.label} (${path.basename(hit.exe)}) với thư mục riêng của hồ sơ...`);
     const child = (opts.spawn || spawn)(hit.exe, args, { detached: true, stdio: 'ignore', windowsHide: false });
     let exited = null;
@@ -441,5 +474,5 @@ async function connectExternal(chromium, ext, profileDir, opts = {}) {
 module.exports = {
     externalOf, readConfig, openExternal, closeExternal, closeIfOurs, connectExternal,
     findOpened, readSession, normalizeCdp, ExternalBrowserError, SESSION_FILE,
-    resolveLocal, openLocal, closeLocal, localArgs, readActivePort, LOCAL_DATA_DIR,
+    resolveLocal, openLocal, closeLocal, localArgs, readActivePort, LOCAL_DATA_DIR, hasDisplay, headlessUserAgent,
 };
