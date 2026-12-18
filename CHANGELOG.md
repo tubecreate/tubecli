@@ -2,6 +2,33 @@
 
 Notable changes to TubeCLI. Versions match `tubecli/__init__.py`.
 
+## 2026.08.09.265 — 2026-12-18
+
+### New profiles can run a browser installed on the server, or be made in ixBrowser
+- "+ Profile" (Flow and the local dashboard) offers the browsers installed on the server — Google Chrome, Microsoft
+  Edge, Brave, Vivaldi, Chromium — next to ShardX and BAS. The profile runs that real browser with its own profile
+  folder: agents, live view and scripts work; the user's own browser profiles are never touched or copied. Real user
+  agent and fingerprint (no fake one), navigator.webdriver false. Firefox is not offered (no CDP).
+- Asked to run hidden, such a browser opens a real window placed off-screen (headless Chrome says «HeadlessChrome» in
+  its user agent); Linux servers without a display still run headless, without that word.
+- Proxies with a password are refused for these profiles at create, edit and launch (Chrome cannot log in to them, and
+  dropping the proxy would show the server's real IP). Proxy pools are re-checked before each launch.
+- Closing sends Browser.close first, so Chrome no longer shows «Restore pages? Chrome didn't shut down correctly»;
+  only the process running on that profile's folder is ever stopped.
+- "+ Profile" can also create a new ixBrowser profile (ixBrowser extension, app open): its own fingerprint, proxies
+  with a password work, group made if missing (default «TubeCLI»), synced into TubeCLI at once.
+- /engine/versions returns local_browsers and ixbrowser.installed; POST /profiles takes local_browser or ixbrowser.
+
+### Fixes
+- ixBrowser profiles without a proxy were made with ixBrowser's purchased-proxy mode («Proxy id cannot be empty»);
+  "no proxy" is now its custom mode «direct». This also affected browser_login for Keychain accounts without a proxy.
+- Live view of ixBrowser and installed browsers: clicks and scrolls landed at two thirds of the place pointed at
+  (the page size was taken as 1280x800); new tabs were forced to 1280x800; the picture froze after clicking a
+  new-tab-page tile (prerendered page swap) or when a short-lived page opened and closed. Each screenshot is now
+  capped at 4 s.
+- Tests: `local_browser_test` (py 54, cjs 43), `external_browser_test` 31 + 25, `account_login_test` 50/50,
+  `browser_close_own_test` 60/60, `public_browser_test` 129/129, `browser_action_recovery_test` 89/89.
+
 ## 2026.08.09.264 — 2026-12-17
 
 ### Market: Update no longer gets stuck on a git error
