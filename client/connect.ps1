@@ -7,7 +7,8 @@ with "pythonw is not recognized" before anything happened. This script does what
 find a real Python 3.10+, install one when missing, then start the connector with the pairing code.
 
 Usage - exactly what TubeCLI Cloud prints (no file is executed, so the default ExecutionPolicy does not matter):
-  powershell -c "&([ScriptBlock]::Create((irm https://raw.githubusercontent.com/tubecreate/tubecli/main/client/connect.ps1))) -Code XXXXXX"
+  powershell -c "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; &([ScriptBlock]::Create((irm https://raw.githubusercontent.com/tubecreate/tubecli/main/client/connect.ps1))) -Code XXXXXX"
+  (TLS 1.2 first: PowerShell 5.1 on Windows Server 2016 / old Windows 10 only enables TLS 1.0, which GitHub refuses.)
 Params:
   -Code       pairing code shown by TubeCLI Cloud (passed through as --code=)
   -GhProxy    mainland China: prefix for GitHub URLs (https://gh-proxy.com/); also exported as TUBECLI_GH_PROXY

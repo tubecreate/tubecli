@@ -24,11 +24,22 @@ SESSION_FILE = "external_session.json"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
+def _local():
+    try:
+        from . import local_browsers as LB
+    except ImportError:          # chạy trần (test cũ import thẳng file)
+        import local_browsers as LB  # type: ignore
+    return LB
+
+
 def external_of(config: Optional[dict]) -> Optional[dict]:
-    """Khối external hợp lệ, hoặc None với hồ sơ ShardX/BAS thường."""
+    """Khối external hợp lệ, hoặc None với hồ sơ ShardX/BAS thường.
+    kind «local» (18/12/2026) = trình duyệt GỐC của máy (Chrome, Edge…): không có công thức API, lõi tự chạy nó."""
     ext = (config or {}).get("external") if isinstance(config, dict) else None
     if not isinstance(ext, dict):
         return None
+    if ext.get("kind") == "local":
+        return ext if ext.get("provider") and ext.get("browser") else None
     if not ext.get("provider") or not isinstance(ext.get("open"), dict) or not ext["open"].get("url"):
         return None
     return ext
@@ -90,6 +101,10 @@ def _call(ext: dict, step: dict, timeout: float) -> dict:
 
 def probe(ext: dict, timeout: float = 4.0) -> Optional[str]:
     """None nếu API cục bộ trả lời được; ngược lại là câu lỗi cho người dùng."""
+    if ext.get("kind") == "local":
+        if _local().resolve(ext.get("browser")):
+            return None
+        return f"{_label(ext)} is not installed on this server any more — install it, or use another profile."
     step = ext.get("opened") if isinstance(ext.get("opened"), dict) and ext["opened"].get("url") else None
     try:
         if step:
@@ -137,6 +152,11 @@ def close_if_ours(profile_dir: str, config: Optional[dict] = None, timeout: floa
     if not sess.get("opened_by_tubecli"):
         clear_session(profile_dir)
         return False
+    if ext.get("kind") == "local":          # trình duyệt gốc: giết đúng tiến trình ta đã chạy
+        try:
+            return _local().kill_session(sess, profile_dir)
+        finally:
+            clear_session(profile_dir)
     close = ext.get("close")
     try:
         if isinstance(close, dict) and close.get("url"):
@@ -155,16 +175,18 @@ def engine_info(config: Optional[dict]) -> Optional[dict]:
     ext = external_of(config)
     if not ext:
         return None
+    local = _local().describe(ext) if ext.get("kind") == "local" else None
     return {
         "engine_pin": None,
         "engine_family": str(ext.get("provider")),
-        "engine_version": _label(ext),
+        "engine_version": (f"{local['label']} {local['version']}".strip() if local else _label(ext)),
         "engine_build": None,
-        "engine_installed": True,
+        "engine_installed": local["installed"] if local else True,
         "engine_substituted": False,
         "engine_update_to": None,
         "external": {
             "provider": ext.get("provider"),
+            "kind": ext.get("kind") or "api",
             "label": _label(ext),
             "id": str(ext.get("id")),
             "name": ext.get("name") or "",

@@ -101,5 +101,20 @@ for lang in ("en", "vi", "es", "ja", "ko", "ru", "tr", "zh", "zh-TW"):
     ok(all(d.get(k) for k in ("codex.field_video_media", "codex.cv_media_template", "codex.cv_media_stills",
                               "codex.field_video_media_hint")), f"locale {lang} đủ 4 khoá")
 
+print("5. look riêng của video («mẫu mở», 17/12/2026)")
+m = P._scene_media_meta({"look": {"accent": "#2ec4b6", "bgs": ["ink", "slate"], "junk": 1, "note": "  calm   tone "}})
+ok(m == {"kit_look": {"accent": "#2ec4b6", "bgs": ["ink", "slate"], "note": "calm tone"}}, f"look dict → kit_look, bỏ khoá lạ ({m})")
+ok(P._scene_media_meta({"look": '{"bar": "#112233"}'}) == {"kit_look": {"bar": "#112233"}}, "look chuỗi JSON cũng nhận")
+ok(P._scene_media_meta({"look": "nope"}) == {} and P._scene_media_meta({"look": ""}) == {} and P._scene_media_meta({}) == {},
+   "look rác / rỗng → không ghi kit_look")
+ok(P.task_look({"look": {"note": "x" * 900}})["note"] == "x" * 400, "note cắt 400 ký tự")
+ok("look" in P.DEFAULTS, "DEFAULTS có look")
+from tubecli.extensions.content_video import extension as CVX  # noqa: E402
+ok("look" in CVX._PASSTHROUGH, "hành động chat content_video_run chuyển look xuống task")
+ok('"thumbnail_template", "look")' in (ROOT / "tubecli" / "core" / "intent_handlers.py").read_text(encoding="utf-8"),
+   "lệnh chat gõ tay cũng chuyển look")
+sk = (ROOT / "tubecli" / "extensions" / "content_video" / "SKILL.md").read_text(encoding="utf-8")
+ok("`look`" in sk and "ln_agenda" in sk and "options.look" in sk, "SKILL.md (tubecli_doc cho agent MCP) dạy look")
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

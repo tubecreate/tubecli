@@ -92,6 +92,19 @@ def compare_versions(v1: str, v2: str) -> int:
     return 0
 
 
+def _is_git_worktree(dir_path: str) -> bool:
+    """dir_path có đúng là gốc một bản git dùng được không. So gốc với chính thư mục: .git hỏng thì git
+    đi ngược lên thư mục cha (bản cài TubeCLI cũng là repo git) và báo «có» nhầm."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=dir_path,
+                           capture_output=True, text=True, timeout=15)
+        if r.returncode != 0 or not r.stdout.strip():
+            return False
+        return os.path.normcase(os.path.realpath(r.stdout.strip())) == os.path.normcase(os.path.realpath(dir_path))
+    except Exception:
+        return False
+
+
 def get_git_tracking_branch(dir_path: str) -> str:
     """Get remote upstream branch name (e.g. main, master)."""
     import subprocess
@@ -1577,6 +1590,12 @@ class ExtensionManager:
 
         # Update via Git if .git is present
         git_dir = os.path.join(target_dir, ".git")
+        if os.path.exists(git_dir) and not _is_git_worktree(target_dir):
+            # Có .git nhưng hỏng (thư mục rỗng / chép dở — «fatal: not a git repository: (NULL)», 17/12/2026):
+            # coi như KHÔNG cài bằng git để trang Chợ tải bản từ Chợ đè lên thay vì kẹt mãi ở lỗi git pull.
+            logger.warning(f"Extension '{name}' has a broken .git — not a git checkout, update from the Market instead")
+            return {"status": "error", "broken_git": True,
+                    "message": "Currently only extensions installed via Git can be updated."}
         if os.path.exists(git_dir):
             try:
                 logger.info(f"Updating extension '{name}' via git stash & pull...")

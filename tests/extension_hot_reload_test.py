@@ -193,6 +193,33 @@ webui = io.open(ROOT / "tubecli" / "extensions" / "webui" / "static" / "app.js",
 check("G5 dashboard: nạp nóng thì tải lại khung, không chờ restart",
       "if (result.reloaded) {" in webui and "reloadExtensionFrames(name);" in webui)
 
+print("== H. .git hỏng / git pull lỗi → cập nhật từ Chợ (17/12/2026: «fatal: not a git repository: (NULL)»)")
+import subprocess as _sp   # noqa: E402
+_par = TMP / "gitparent"
+_par.mkdir()
+_sp.run(["git", "init", "-q", str(_par)], check=True)
+_broken = _par / "ext_broken"
+(_broken / ".git").mkdir(parents=True)            # .git rỗng, nằm TRONG một repo khác (như bản cài TubeCLI)
+_badfile = _par / "ext_badfile"
+_badfile.mkdir()
+(_badfile / ".git").write_text("gitdir: \n", encoding="utf-8")
+_good = TMP / "ext_good"
+_sp.run(["git", "init", "-q", str(_good)], check=True)
+check("H1 .git rỗng trong repo cha → không phải bản git", EM._is_git_worktree(str(_broken)) is False)
+check("H2 file .git hỏng → không phải bản git", EM._is_git_worktree(str(_badfile)) is False)
+check("H3 repo thật → là bản git", EM._is_git_worktree(str(_good)) is True)
+_us = mgr.index("def update_extension")
+_upd = mgr[_us:mgr.index("# Install Python dependencies if requirements.txt exists", _us)]
+check("H4 update_extension: .git hỏng trả câu «không cài bằng Git» TRƯỚC khi git pull",
+      "not _is_git_worktree(target_dir)" in _upd
+      and _upd.index("not _is_git_worktree(target_dir)") < _upd.index('["git", "pull"')
+      and "Currently only extensions installed via Git can be updated." in _upd)
+mjs = io.open(ROOT / "tubecli" / "extensions" / "webui" / "static" / "market.js", encoding="utf-8").read()
+_ul = mjs[mjs.index("async function updateLocalItem"):]
+_ul = _ul[:_ul.index("\n}\n")]
+check("H5 Chợ: git pull lỗi cũng lùi sang cài đè từ Chợ",
+      "/^Git pull (failed|error)/" in _ul and "await installItem(publicId, itemName, category, true);" in _ul)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("=" * 70)
 if failures:

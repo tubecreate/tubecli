@@ -5682,7 +5682,8 @@ async function showCreateProfile() {
     try {
         const r = await apiGet('/api/v1/browser/engine/versions');
         const versions = (r && r.success && r.versions) ? r.versions : [];
-        const hasInstalled = versions.some(v => v.downloaded);
+        // Trình duyệt gốc của máy (Chrome, Edge…, 18/12/2026) cũng là một nhân dùng được — không bắt tải ShardX/BAS.
+        const hasInstalled = versions.some(v => v.downloaded) || ((r && r.local_browsers) || []).length > 0;
         
         if (!hasInstalled) {
             // No engine installed - show custom alert modal
@@ -5703,22 +5704,30 @@ async function showCreateProfile() {
     // Fetch browser versions for dropdown
     const sel = document.getElementById('profile-version');
     if (sel) {
-        await loadEngineVersionsDropdown('profile-version', 'default');
+        await loadEngineVersionsDropdown('profile-version', 'default', { withLocal: true });
     }
 }
 
 // ─── Shared helper: always fetch & populate an engine version <select> ───
-async function loadEngineVersionsDropdown(selId, currentVersion) {
+async function loadEngineVersionsDropdown(selId, currentVersion, opts = {}) {
     const sel = document.getElementById(selId);
     if (!sel) return;
     const prev = currentVersion || sel.value || 'default';
     sel.innerHTML = '<option value="default">⏳ ' + T('browser.loading', 'Loading...') + '</option>';
     try {
         const r = await apiGet('/api/v1/browser/engine/versions');
+        // Trình duyệt gốc của máy (18/12/2026): giá trị «local:<id>» → createProfile gửi local_browser.
+        const locals = (opts.withLocal && r && Array.isArray(r.local_browsers)) ? r.local_browsers : [];
+        const localHtml = locals.length
+            ? `<optgroup label="${esc(T('browser.local_browsers_group', 'Browsers installed on this computer'))}">` +
+              locals.map(b => `<option value="local:${esc(b.id)}">${esc(b.label)}${b.version ? ' ' + esc(b.version) : ''}</option>`).join('') +
+              '</optgroup>'
+            : '';
         if (r && r.success && r.versions) {
             const installed = r.versions.filter(v => v.downloaded);
             if (installed.length === 0) {
-                sel.innerHTML = `<option value="default">${T('browser.default_latest_no_engine', 'Default Latest (no engine installed)')}</option>`;
+                sel.innerHTML = `<option value="default">${T('browser.default_latest_no_engine', 'Default Latest (no engine installed)')}</option>` + localHtml;
+                if (locals.length) sel.value = `local:${locals[0].id}`;
                 return;
             }
             sel.innerHTML = `<option value="default">${T('browser.default_latest', 'Default Latest')}</option>` +
@@ -5735,7 +5744,7 @@ async function loadEngineVersionsDropdown(selId, currentVersion) {
                         label = `${nm} (BAS)`;
                     }
                     return `<option value="${esc(nm)}">${esc(label)}</option>`;
-                }).join('');
+                }).join('') + localHtml;
             // Restore previously selected version
             if (prev) {
                 sel.value = prev;
@@ -5991,12 +6000,15 @@ async function createProfile() {
     btn.textContent = T('browser.creating', 'Creating...');
     const width  = parseInt(document.getElementById('profile-win-width')?.value)  || 1920;
     const height = parseInt(document.getElementById('profile-win-height')?.value) || 1080;
+    const picked = document.getElementById('profile-version')?.value || 'default';
     const body = {
         name,
         tags: [document.getElementById('profile-os').value, document.getElementById('profile-browser').value],
-        browser_version: document.getElementById('profile-version')?.value,
+        browser_version: picked,
         window_size: { width, height },
     };
+    // «local:chrome» = chạy Chrome/Edge… thật của máy với thư mục hồ sơ riêng (không ShardX/BAS, không vân tay giả).
+    if (picked.startsWith('local:')) { body.local_browser = picked.slice(6); body.browser_version = 'default'; }
     // Gắn kho (26/10/2026): lõi chọn proxy ít hồ sơ dùng nhất trong kho; nhập tay thì gửi chuỗi như cũ.
     const src = proxySourceValue('profile');
     if (src && src.kho) { body.proxy_kho = src.kho; body.proxy_rotate_minutes = src.rotate; }
@@ -7228,7 +7240,11 @@ async function showProfileSettings(name) {
     try {
         const data = await apiGet(`/api/v1/browser/profiles/${name}`);
         // Populate engine versions — always fresh, pre-select saved version
-        await loadEngineVersionsDropdown('settings-version', data?.browser_version || 'default');
+        // Hồ sơ trình duyệt gốc (local:<id>): hiện đúng tên, khoá ô — nhân của hồ sơ này là chính trình duyệt trên máy.
+        const isLocal = String(data?.browser_version || '').startsWith('local:');
+        await loadEngineVersionsDropdown('settings-version', data?.browser_version || 'default', { withLocal: isLocal });
+        const verSel = document.getElementById('settings-version');
+        if (verSel) verSel.disabled = isLocal;
         if (data) {
             document.getElementById('settings-proxy').value = data.proxy || '';
             mountProxySource('settings', { kho: data.proxy_kho || '', rotate: data.proxy_rotate_minutes || 0 });

@@ -21,7 +21,7 @@ _DRIVE_MARKS_DONE = False
 _PASSTHROUGH = ("day", "aspect_ratio", "style", "title", "tts_voice", "max_items",
                 "max_videos", "language", "target_words", "preset",
                 "publish", "publish_channel_name", "publish_channel_id", "publish_privacy",
-                "publish_profile", "thumbnail", "thumbnail_template")
+                "publish_profile", "thumbnail", "thumbnail_template", "look")
 
 
 def _urls(value: Any) -> List[str]:

@@ -18,6 +18,10 @@
 // Lõi chỉ làm đúng ba việc: mở (lấy "host:port" CDP), hỏi đang mở chưa, đóng.
 // Bản sao Python: external_browser.py (routes dùng để kiểm trước + đóng khi Stop).
 //
+// kind «local» (18/12/2026): trình duyệt GỐC cài trên máy (Chrome, Edge, Brave…). Không có API: lõi tự chạy
+// file chạy tìm thấy ở chỗ cài chuẩn (local_browsers.json — KHÔNG BAO GIỜ lấy đường dẫn từ config.json) với
+// --user-data-dir=<hồ sơ>/local_browser_data --remote-debugging-port=0, đọc cổng ở DevToolsActivePort rồi gắn CDP.
+//
 // Quy tắc đóng (user chốt 11/12/2026): hồ sơ do TubeCLI MỞ thì chạy xong đóng;
 // hồ sơ người dùng đã mở sẵn bằng tay thì chỉ gắn vào rồi để nguyên. Ai mở được ghi
 // ở <hồ sơ>/external_session.json để cả Node lẫn Python (nút Stop) cùng biết.
@@ -27,6 +31,9 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const net = require('net');
+const os = require('os');
+const { spawn, execFile } = require('child_process');
 
 const SESSION_FILE = 'external_session.json';
 
@@ -45,8 +52,184 @@ function externalOf(configOrDir) {
     const cfg = typeof configOrDir === 'string' ? readConfig(configOrDir) : (configOrDir || {});
     const ext = cfg && cfg.external;
     if (!ext || typeof ext !== 'object') return null;
+    if (ext.kind === 'local') return (ext.provider && ext.browser) ? ext : null;
     if (!ext.provider || !ext.open || !ext.open.url) return null;
     return ext;
+}
+
+// ── trình duyệt gốc (kind «local») ──────────────────────────────────────────
+const LOCAL_DATA_DIR = 'local_browser_data';
+
+function platformKey() {
+    if (process.platform === 'win32') return 'win32';
+    if (process.platform === 'darwin') return 'darwin';
+    return 'linux';
+}
+
+function expandPath(p) {
+    if (platformKey() === 'win32') {
+        let missing = false;
+        const out = String(p).replace(/%([^%]+)%/g, (m, name) => {
+            const v = process.env[name];
+            if (v === undefined) { missing = true; return m; }
+            return v;
+        });
+        return missing ? null : out;
+    }
+    return String(p).replace(/^~(?=\/|$)/, os.homedir());
+}
+
+/** {id, label, exe} của trình duyệt gốc đã cài, hay null — chỉ từ local_browsers.json. */
+function resolveLocal(browserId, opts = {}) {
+    let cat;
+    try { cat = JSON.parse(fs.readFileSync(opts.catalog || path.join(__dirname, 'local_browsers.json'), 'utf-8')); }
+    catch (e) { return null; }
+    const exists = opts.exists || ((f) => { try { return fs.statSync(f).isFile(); } catch (e) { return false; } });
+    const b = (cat.browsers || []).find((x) => x && x.id === String(browserId || ''));
+    if (!b) return null;
+    for (const cand of b[opts.platform || platformKey()] || []) {
+        const exe = expandPath(cand);
+        if (exe && exists(exe)) return { id: b.id, label: b.label || b.id, exe };
+    }
+    return null;
+}
+
+function pidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+function portAlive(port, timeoutMs = 1500) {
+    return new Promise((resolve) => {
+        const sock = net.connect({ host: '127.0.0.1', port });
+        const done = (ok) => { try { sock.destroy(); } catch (e) {} resolve(ok); };
+        sock.setTimeout(timeoutMs, () => done(false));
+        sock.once('connect', () => done(true));
+        sock.once('error', () => done(false));
+    });
+}
+
+/** Cổng CDP Chrome ghi trong <user-data-dir>/DevToolsActivePort, hay null. */
+function readActivePort(dataDir) {
+    try {
+        const first = fs.readFileSync(path.join(dataDir, 'DevToolsActivePort'), 'utf-8').split(/\r?\n/)[0].trim();
+        const port = parseInt(first, 10);
+        return port > 0 && port < 65536 ? port : null;
+    } catch (e) { return null; }
+}
+
+function localArgs(dataDir, cfg, opts = {}) {
+    const args = [`--user-data-dir=${dataDir}`, '--remote-debugging-port=0', '--no-first-run',
+        '--no-default-browser-check',
+        // Gắn CDP làm navigator.webdriver = true → trang biết là đang bị điều khiển; cờ này trả về false như người dùng thật.
+        '--disable-blink-features=AutomationControlled'];
+    const proxy = String((cfg && cfg.proxy) || '').trim();
+    if (proxy) {
+        // Có user:pass thì Chrome không tự đăng nhập được. TỪ CHỐI MỞ chứ không bỏ proxy: bỏ là lặng lẽ chạy bằng IP
+        // thật của máy (proxy từ Kho thường có mật khẩu).
+        let u = null;
+        try { u = new URL(proxy.includes('://') ? proxy : `http://${proxy}`); } catch (e) {}
+        if (!u || u.username || u.password || !u.hostname || !u.port
+            || !['http:', 'https:', 'socks5:', 'socks4:'].includes(u.protocol)) {
+            throw new ExternalBrowserError('LOCAL_PROXY_UNSUPPORTED',
+                'Proxy của hồ sơ này có mật khẩu (hoặc sai dạng) — trình duyệt gốc không đăng nhập proxy được, nên không mở để khỏi lộ IP thật.');
+        }
+        args.push(`--proxy-server=${u.protocol.replace(':', '')}://${u.hostname}:${u.port}`);
+    }
+    const ws = cfg && cfg.window_size;
+    if (ws && ws.width > 0 && ws.height > 0) args.push(`--window-size=${Math.round(ws.width)},${Math.round(ws.height)}`);
+    if (opts.headless) args.push('--headless=new');
+    return args;
+}
+
+/** Chạy trình duyệt gốc (hay gắn lại phiên ta mở trước đó). Trả { address, port, openedByUs, pidBrowser }. */
+async function openLocal(ext, profileDir, opts = {}) {
+    const log = opts.log || (() => {});
+    const hit = (opts.resolve || resolveLocal)(ext.browser);
+    if (!hit) {
+        throw new ExternalBrowserError('LOCAL_NOT_INSTALLED',
+            `${ext.label || ext.browser} không có trên máy này — cài nó, hoặc dùng hồ sơ khác.`);
+    }
+    const dataDir = path.join(profileDir, LOCAL_DATA_DIR);
+    fs.mkdirSync(dataDir, { recursive: true });
+    const live = async () => {
+        const port = readActivePort(dataDir);
+        return port && await portAlive(port) ? port : null;
+    };
+    // Phiên của ta còn sống (khung live view mở trước, hay lượt trước chưa đóng) → gắn vào.
+    let port = await live();
+    if (port) {
+        const prev = readSession(profileDir) || {};
+        log(`[Local] ${hit.label} của hồ sơ này đang chạy (CDP ${port}) — gắn vào.`);
+        const info = { address: `127.0.0.1:${port}`, port, openedByUs: true,
+            pidBrowser: Number.isInteger(prev.pid_browser) ? prev.pid_browser : null };
+        writeLocalSession(profileDir, ext, info);
+        return info;
+    }
+    try { fs.unlinkSync(path.join(dataDir, 'DevToolsActivePort')); } catch (e) {}
+    const cfg = readConfig(profileDir);
+    const args = localArgs(dataDir, cfg, opts);
+    log(`[Local] Mở ${hit.label} (${path.basename(hit.exe)}) với thư mục riêng của hồ sơ...`);
+    const child = (opts.spawn || spawn)(hit.exe, args, { detached: true, stdio: 'ignore', windowsHide: false });
+    let exited = null;
+    child.on('exit', (code) => { exited = code === null ? 'killed' : code; });
+    child.on('error', (e) => { exited = e.message; });
+    if (child.unref) child.unref();
+    const started = Date.now();
+    const deadline = started + (opts.timeoutMs || 45000);
+    while (Date.now() < deadline) {
+        port = await live();
+        if (port) break;
+        if (exited !== null && Date.now() - started > 3000) {
+            // Thoát sớm mà chưa có cổng: hoặc chuyển tay cho một bản đang chạy trên cùng thư mục (đã xử ở trên),
+            // hoặc hỏng thật.
+            port = await live();
+            if (port) break;
+            throw new ExternalBrowserError('LOCAL_EXITED', `${hit.label} thoát ngay khi mở (mã ${exited}).`);
+        }
+        await new Promise((r) => setTimeout(r, 300));
+    }
+    if (!port) {
+        killTree(child.pid);
+        throw new ExternalBrowserError('LOCAL_NO_CDP', `${hit.label} không mở cổng điều khiển (DevToolsActivePort) kịp.`);
+    }
+    const info = { address: `127.0.0.1:${port}`, port, openedByUs: true, pidBrowser: child.pid || null };
+    writeLocalSession(profileDir, ext, info);
+    return info;
+}
+
+function writeLocalSession(profileDir, ext, info) {
+    writeSession(profileDir, {
+        provider: ext.provider, kind: 'local', id: String(ext.id), address: info.address, port: info.port,
+        opened_by_tubecli: true, pid: process.pid, pid_browser: info.pidBrowser, at: new Date().toISOString(),
+    });
+}
+
+function killTree(pid) {
+    if (!pidAlive(pid)) return false;
+    try {
+        if (process.platform === 'win32') {
+            execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+        } else {
+            try { process.kill(-pid, 'SIGTERM'); } catch (e) { process.kill(pid, 'SIGTERM'); }
+        }
+        return true;
+    } catch (e) { return false; }
+}
+
+/** Đóng trình duyệt gốc ta đã mở: chỉ khi cổng CDP của CHÍNH thư mục hồ sơ còn sống (pid không bị cấp lại). */
+async function closeLocal(ext, profileDir, opts = {}) {
+    const log = opts.log || (() => {});
+    const sess = readSession(profileDir) || {};
+    try {
+        const port = readActivePort(path.join(profileDir, LOCAL_DATA_DIR));
+        if (!(port && await portAlive(port))) return false;
+        if (!killTree(sess.pid_browser)) return false;
+        log(`[Local] Đã đóng ${ext.label || ext.browser} của hồ sơ.`);
+        return true;
+    } finally {
+        clearSession(profileDir);
+    }
 }
 
 function getPath(obj, dotted) {
@@ -141,6 +324,7 @@ async function findOpened(ext, timeoutMs = 8000) {
  * Đã mở sẵn bằng tay → openedByUs=false, không ghi đè quyền đóng của người dùng.
  */
 async function openExternal(ext, profileDir, opts = {}) {
+    if (ext.kind === 'local') return openLocal(ext, profileDir, opts);
     const log = opts.log || (() => {});
     let already = null;
     try { already = await findOpened(ext); }
@@ -173,6 +357,7 @@ async function openExternal(ext, profileDir, opts = {}) {
 }
 
 async function closeExternal(ext, profileDir, opts = {}) {
+    if (ext.kind === 'local') return closeLocal(ext, profileDir, opts);
     const log = opts.log || (() => {});
     if (!ext.close || !ext.close.url) { clearSession(profileDir); return false; }
     try {
@@ -216,7 +401,7 @@ function clearSession(profileDir) {
  */
 async function connectExternal(chromium, ext, profileDir, opts = {}) {
     const log = opts.log || console.log;
-    const info = await openExternal(ext, profileDir, { log });
+    const info = await openExternal(ext, profileDir, { ...opts, log });
     let browser;
     let lastErr;
     // Cửa sổ vừa bật có thể chưa nghe cổng ngay.
@@ -236,6 +421,14 @@ async function connectExternal(chromium, ext, profileDir, opts = {}) {
     const finish = async () => {
         if (closed) return;
         closed = true;
+        if (ext.kind === 'local' && info.openedByUs) {
+            // Trình duyệt gốc: xin nó tự đóng gọn (lưu cookie) trước khi ngắt; không kịp thì closeIfOurs giết cây.
+            try {
+                const s = await browser.newBrowserCDPSession();
+                await Promise.race([s.send('Browser.close'), new Promise((r) => setTimeout(r, 3000))]);
+                await new Promise((r) => setTimeout(r, 500));
+            } catch (e) {}
+        }
         try { await browser.close(); } catch (e) {}       // connectOverCDP: chỉ ngắt kết nối
         await closeIfOurs(ext, profileDir, { log });
     };
@@ -248,4 +441,5 @@ async function connectExternal(chromium, ext, profileDir, opts = {}) {
 module.exports = {
     externalOf, readConfig, openExternal, closeExternal, closeIfOurs, connectExternal,
     findOpened, readSession, normalizeCdp, ExternalBrowserError, SESSION_FILE,
+    resolveLocal, openLocal, closeLocal, localArgs, readActivePort, LOCAL_DATA_DIR,
 };

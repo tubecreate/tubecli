@@ -1663,8 +1663,9 @@ export class BrowserManager {
             throw new Error(`Hồ sơ ${external.label || external.provider} không chạy được ở chế độ cô lập mạng.`);
         }
         const { chromium } = await import('playwright');
+        // headless chỉ có tác dụng với trình duyệt GỐC (kind «local»); ixBrowser tự quyết cửa sổ của nó.
         const { context, info } = await externalBrowser.connectExternal(chromium, external, extDir,
-            { log: (m) => console.log(m) });
+            { log: (m) => console.log(m), headless: !!options.headless });
         this.lastLaunchInfo = {
             profile: profileName,
             pin: null,
