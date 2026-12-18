@@ -193,6 +193,8 @@ async def api_create_profile(req: ProfileCreateRequest, request: Request = None)
         proxy = (pool.distribute(kho, 1) or [None])[0] or ""
     if req.ixbrowser:
         # Proxy (kể cả có mật khẩu, kể cả lấy từ Kho) nằm trong hồ sơ ixBrowser — ixBrowser tự đăng nhập proxy.
+        if not _ix_create_supported():
+            raise HTTPException(400, "Update TubeCLI to create ixBrowser profiles from here.")
         from tubecli.core import account_login as AL
         from tubecli.extensions.keychain import channels as CH
         if request is None:
@@ -1592,6 +1594,17 @@ def _get_bas_key() -> str:
         return ""
 
 
+def _ix_create_supported() -> bool:
+    """File này còn đi theo hot-patch tới máy lõi CŨ: ở đó account_login chưa có create_ix_profile
+    (lõi 2026.08.09.265) / keychain chưa có app_caller → không mời tạo hồ sơ ixBrowser (bấm là 500)."""
+    try:
+        from tubecli.core import account_login as AL
+        from tubecli.extensions.keychain import channels as CH
+        return hasattr(AL, "create_ix_profile") and hasattr(CH, "app_caller")
+    except Exception:
+        return False
+
+
 def _local_browsers_safe() -> list:
     try:
         from . import local_browsers as LB
@@ -1604,7 +1617,8 @@ def _local_browsers_safe() -> list:
 @router.get("/engine/versions")
 async def api_get_engine_versions(request: Request = None):
     # Extension ixBrowser đã cài (route của nó có mặt) → form «+ Profile» hiện lựa chọn ixBrowser. CLI gọi thẳng (không request).
-    ix_installed = bool(request) and any(getattr(r, "path", "") == "/api/v1/ixbrowser/status" for r in request.app.routes)
+    ix_installed = (bool(request) and _ix_create_supported()
+                    and any(getattr(r, "path", "") == "/api/v1/ixbrowser/status" for r in request.app.routes))
 
     def _fetch():
         import json
