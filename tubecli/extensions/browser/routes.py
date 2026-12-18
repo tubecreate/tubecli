@@ -82,6 +82,10 @@ class ProfileCreateRequest(BaseModel):
     # Trình duyệt GỐC của máy làm nhân (18/12/2026): «chrome», «edge», «brave», «vivaldi», «chromium» — xem
     # GET /engine/versions → local_browsers. Rỗng = ShardX/BAS như cũ.
     local_browser: str = ""
+    # Tạo hồ sơ MỚI trong app ixBrowser (18/12/2026) rồi đồng bộ về — cần extension ixBrowser + app đang mở.
+    # ix_group = tên nhóm trong ixBrowser (chưa có thì tạo; rỗng = «TubeCLI»).
+    ixbrowser: bool = False
+    ix_group: str = ""
 
 class ProfileUpdateRequest(BaseModel):
     proxy: Optional[str] = None
@@ -175,7 +179,7 @@ def _has_display() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 @router.post("/profiles")
-async def api_create_profile(req: ProfileCreateRequest):
+async def api_create_profile(req: ProfileCreateRequest, request: Request = None):
     from .profile_manager import create_profile
     # proxy_kho (26/10/2026): chọn proxy ít hồ sơ dùng nhất NGAY lúc tạo để config.json có proxy từ đầu.
     # Kho sai / rỗng thì từ chối TRƯỚC khi tạo thư mục — tạo xong mới báo là để lại hồ sơ mở trần.
@@ -187,6 +191,18 @@ async def api_create_profile(req: ProfileCreateRequest):
         if problem:
             raise HTTPException(400, problem)
         proxy = (pool.distribute(kho, 1) or [None])[0] or ""
+    if req.ixbrowser:
+        # Proxy (kể cả có mật khẩu, kể cả lấy từ Kho) nằm trong hồ sơ ixBrowser — ixBrowser tự đăng nhập proxy.
+        from tubecli.core import account_login as AL
+        from tubecli.extensions.keychain import channels as CH
+        if request is None:
+            raise HTTPException(400, "ixBrowser profiles are made through the HTTP API.")
+        try:
+            ix_name = await AL.create_ix_profile(req.name, proxy, req.ix_group, CH.app_caller(request.app))
+        except AL.LoginRefused as e:
+            raise HTTPException(400, str(e))
+        from .profile_manager import get_profile
+        return {"status": "created", "profile": {"name": ix_name, **(await asyncio.to_thread(get_profile, ix_name) or {})}}
     local = (req.local_browser or "").strip()
     if local:
         from . import local_browsers as LB
@@ -1586,7 +1602,10 @@ def _local_browsers_safe() -> list:
 
 
 @router.get("/engine/versions")
-async def api_get_engine_versions():
+async def api_get_engine_versions(request: Request = None):
+    # Extension ixBrowser đã cài (route của nó có mặt) → form «+ Profile» hiện lựa chọn ixBrowser. CLI gọi thẳng (không request).
+    ix_installed = bool(request) and any(getattr(r, "path", "") == "/api/v1/ixbrowser/status" for r in request.app.routes)
+
     def _fetch():
         import json
         import os
@@ -1795,6 +1814,7 @@ async def api_get_engine_versions():
                 "engine_update": sx.check_update(),
                 # Trình duyệt GỐC cài trên máy (18/12/2026) — chọn được làm nhân khi tạo hồ sơ (local_browser).
                 "local_browsers": _local_browsers_safe(),
+                "ixbrowser": {"installed": ix_installed},
             }
             if not spec.supported:
                 result["platform_error"] = spec.reason

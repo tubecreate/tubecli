@@ -167,7 +167,7 @@ def _ix_proxy_config(raw: str) -> Dict[str, Any]:
     from tubecli.extensions.browser.routes import parse_proxy
     px = parse_proxy(raw if "://" in raw else "socks5://" + raw)
     if not px:
-        raise LoginRefused("The account's proxy in the Keychain is not a valid host:port[:user:pass].")
+        raise LoginRefused("The proxy is not a valid host:port[:user:pass].")
     scheme = px["scheme"] if "://" in raw and px.get("scheme_known") else (
         "socks5" if PROXY_IS_SOCKS5(px["host"], px["port"]) else "http")
     return {"proxy_mode": 2, "proxy_type": "socks5" if scheme.startswith("socks") else scheme,
@@ -197,13 +197,7 @@ async def _ix_profile(store, acc: Dict[str, Any], call) -> Tuple[str, bool]:
     if pid is None:
         full = store.get(acc["id"], reveal=True) or {}
         proxy_cfg = await asyncio.to_thread(_ix_proxy_config, full.get("proxy") or "")
-        gname = (acc.get("group") or "").strip() or "TubeCLI"
-        groups = (await asyncio.to_thread(IX_CALL, "group-list", {"page": 1, "limit": 200}) or {}).get("data") or []
-        gid = next((g.get("id") for g in groups if g.get("title") == gname), None)
-        if gid is None:
-            await asyncio.to_thread(IX_CALL, "group-create", {"title": gname, "sort": 0})
-            groups = (await asyncio.to_thread(IX_CALL, "group-list", {"page": 1, "limit": 200}) or {}).get("data") or []
-            gid = next((g.get("id") for g in groups if g.get("title") == gname), None)
+        gid = await asyncio.to_thread(_ix_group_id, (acc.get("group") or "").strip() or "TubeCLI")
         body = {"name": email, "site_id": IX_GOOGLE_SITE_ID, "site_url": "https://accounts.google.com/",
                 "note": "TubeCLI Keychain: " + email, "proxy_config": proxy_cfg}
         if gid is not None:
@@ -212,6 +206,22 @@ async def _ix_profile(store, acc: Dict[str, Any], call) -> Tuple[str, bool]:
         if isinstance(pid, dict):
             pid = pid.get("profile_id") or pid.get("id")
         created = True
+    return await _ix_bring_in(pid, call), created
+
+
+def _ix_group_id(gname: str) -> Optional[Any]:
+    """id nhóm ixBrowser tên gname — chưa có thì tạo."""
+    groups = (IX_CALL("group-list", {"page": 1, "limit": 200}) or {}).get("data") or []
+    gid = next((g.get("id") for g in groups if g.get("title") == gname), None)
+    if gid is None:
+        IX_CALL("group-create", {"title": gname, "sort": 0})
+        groups = (IX_CALL("group-list", {"page": 1, "limit": 200}) or {}).get("data") or []
+        gid = next((g.get("id") for g in groups if g.get("title") == gname), None)
+    return gid
+
+
+async def _ix_bring_in(pid: Any, call) -> str:
+    """Hồ sơ ixBrowser pid → tên hồ sơ giữ chỗ trong TubeCLI (nhờ extension ixBrowser đồng bộ nếu chưa có)."""
     name = _ix_placeholder(str(pid))
     if not name:
         st, body = await call("POST", "/api/v1/ixbrowser/sync", None)
@@ -222,7 +232,30 @@ async def _ix_profile(store, acc: Dict[str, Any], call) -> Tuple[str, bool]:
     if not name:
         raise LoginRefused(f"ixBrowser profile {pid} did not come into TubeCLI after a sync — the ixBrowser extension "
                            "may sync only some groups (its settings page).")
-    return name, created
+    return name
+
+
+async def create_ix_profile(name: str, proxy: str, group: str, call) -> str:
+    """Tạo MỘT hồ sơ mới trong app ixBrowser (form «+ Profile», 18/12/2026) — vân tay do ixBrowser lo, proxy có mật khẩu
+    dùng được (ixBrowser tự đăng nhập proxy) — rồi đồng bộ về TubeCLI. Trả tên hồ sơ giữ chỗ trong TubeCLI."""
+    st, _ = await call("GET", "/api/v1/ixbrowser/status", None)
+    if st == 404:
+        raise LoginRefused("The ixBrowser extension is not installed on this server — install «ixBrowser» from the Market.")
+    name = str(name or "").strip()[:60]
+    if not name:
+        raise LoginRefused("Enter a profile name.")
+    proxy_cfg = await asyncio.to_thread(_ix_proxy_config, proxy or "")
+    gid = await asyncio.to_thread(_ix_group_id, str(group or "").strip()[:60] or "TubeCLI")
+    body = {"name": name, "site_id": IX_GOOGLE_SITE_ID, "site_url": "https://www.google.com/",
+            "note": "Made in TubeCLI", "proxy_config": proxy_cfg}
+    if gid is not None:
+        body["group_id"] = gid
+    pid = await asyncio.to_thread(IX_CALL, "profile-create", body)
+    if isinstance(pid, dict):
+        pid = pid.get("profile_id") or pid.get("id")
+    if pid in (None, ""):
+        raise LoginRefused("ixBrowser did not return the new profile's id.")
+    return await _ix_bring_in(pid, call)
 
 
 async def ensure_profile(store, acc: Dict[str, Any], provider: str, call) -> Tuple[str, bool, bool]:

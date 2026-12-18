@@ -155,6 +155,76 @@ check("D12 hồ sơ ShardX: thứ tự cũ (giết preview trước, không đó
       _order and _order[0] == ("kill_preview", "shardx1"), _order)
 br._close_external_if_ours, br.stop_preview_for_profile = _real_close, _real_spfp
 
+# ════ G. tạo hồ sơ MỚI trong ixBrowser từ «+ Profile» (giả lập Local API + extension) ════
+from tubecli.core import account_login as AL  # noqa: E402
+from fastapi import APIRouter  # noqa: E402
+
+r = client.get("/api/v1/browser/engine/versions")
+check("G0 chưa cài extension ixBrowser → ixbrowser.installed false", r.status_code == 200
+      and (r.json().get("ixbrowser") or {}).get("installed") is False, r.text[:200])
+r = client.post("/api/v1/browser/profiles", json={"name": "ix1", "ixbrowser": True})
+check("G1 chưa cài extension → 400 nói rõ", r.status_code == 400 and "not installed" in r.text, r.text)
+
+_ix_calls = []
+_ix_groups = [{"id": 7, "title": "Old"}]
+
+
+def _fake_ix(action, body):
+    _ix_calls.append((action, body))
+    if action == "group-list":
+        return {"data": list(_ix_groups)}
+    if action == "group-create":
+        _ix_groups.append({"id": 9, "title": body["title"]})
+        return None
+    if action == "profile-create":
+        return 555
+    raise AssertionError(action)
+
+
+ixr = APIRouter()
+
+
+@ixr.get("/api/v1/ixbrowser/status")
+def _ix_status():
+    return {"reachable": True}
+
+
+@ixr.post("/api/v1/ixbrowser/sync")
+def _ix_sync():                                     # extension thật: tạo hồ sơ giữ chỗ ix_<tên>_<id>
+    d = os.path.join(pm.PROFILES_DIR, "ix_shop-01_555")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
+        json.dump({"external": {"provider": "ixbrowser", "id": 555, "name": "shop-01"}, "browser_version": "ixbrowser"}, f)
+    return {"created": ["ix_shop-01_555"]}
+
+
+app.include_router(ixr)
+AL.IX_CALL = _fake_ix
+AL.PROXY_IS_SOCKS5 = lambda h, p: True
+r = client.get("/api/v1/browser/engine/versions")
+check("G2 cài extension → ixbrowser.installed true", (r.json().get("ixbrowser") or {}).get("installed") is True, r.text[:200])
+r = client.post("/api/v1/browser/profiles", json={"name": "shop-01", "ixbrowser": True, "ix_group": "Shops",
+                                                  "proxy": "user:pw@5.6.7.8:1080"})
+body = r.json() if r.status_code == 200 else {}
+check("G3 tạo trong ixBrowser rồi trả tên hồ sơ giữ chỗ đã đồng bộ", r.status_code == 200
+      and body.get("profile", {}).get("name") == "ix_shop-01_555"
+      and (body["profile"].get("external") or {}).get("provider") == "ixbrowser", r.text)
+pc = next((b for a_, b in _ix_calls if a_ == "profile-create"), {})
+check("G4 nhóm chưa có → tạo nhóm, hồ sơ vào đúng nhóm", ("group-create", {"title": "Shops", "sort": 0}) in _ix_calls
+      and pc.get("group_id") == 9, _ix_calls)
+check("G5 proxy CÓ mật khẩu vẫn dùng được (ixBrowser tự đăng nhập), đúng kiểu socks5",
+      (pc.get("proxy_config") or {}).get("proxy_type") == "socks5" and pc["proxy_config"].get("proxy_user") == "user"
+      and pc["proxy_config"].get("proxy_ip") == "5.6.7.8" and pc.get("name") == "shop-01", pc)
+_ix_calls.clear()
+r = client.post("/api/v1/browser/profiles", json={"name": "shop-02", "ixbrowser": True})
+pc = next((b for a_, b in _ix_calls if a_ == "profile-create"), {})
+check("G6 không nhóm → nhóm «TubeCLI»; không proxy → proxy_mode 3",
+      ("group-create", {"title": "TubeCLI", "sort": 0}) in _ix_calls and (pc.get("proxy_config") or {}).get("proxy_mode") == 3,
+      _ix_calls)
+AL.IX_CALL = lambda a_, b_: (_ for _ in ()).throw(AL.LoginRefused("ixBrowser does not answer at x — open the ixBrowser app"))
+r = client.post("/api/v1/browser/profiles", json={"name": "shop-03", "ixbrowser": True})
+check("G7 app ixBrowser tắt → 400 nói mở app", r.status_code == 400 and "open the ixBrowser app" in r.text, r.text)
+
 # ════ E. launch_refusal ════
 check("E1 hồ sơ gốc đã cài, proxy ổn → mở được", br.launch_refusal("chrome1") is None, br.launch_refusal("chrome1"))
 p = pm.get_profile("chrome1")
