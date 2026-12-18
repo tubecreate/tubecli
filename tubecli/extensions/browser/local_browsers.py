@@ -30,6 +30,7 @@ _VERSION_DIR = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
 # Móc cho test.
 PLATFORM: Optional[str] = None
 EXISTS = os.path.isfile
+RUN = subprocess.run          # test thay được (đóng êm bằng taskkill)
 
 
 def _platform() -> str:
@@ -156,6 +157,15 @@ def kill_session(sess: Optional[dict], profile_dir: str) -> bool:
         if data_dir not in os.path.normcase(cmd):
             return False
         procs = p.children(recursive=True) + [p]
+        if (PLATFORM or sys.platform) == "win32":
+            # Đóng ÊM trước (taskkill không /F = lệnh đóng cửa sổ). terminate() trên Windows là tắt cưỡng bức → Chrome ghi
+            # «thoát không sạch» và lần mở sau hiện «Restore pages?» ngay trên màn hình người dùng.
+            try:
+                RUN(["taskkill", "/PID", str(pid), "/T"], capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                psutil.wait_procs([p], timeout=5)
+            except Exception:      # noqa: BLE001 — không đóng êm được thì đi đường cưỡng bức bên dưới
+                pass
         for q in procs:
             try:
                 q.terminate()

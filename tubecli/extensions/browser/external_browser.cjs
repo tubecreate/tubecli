@@ -140,7 +140,8 @@ function localArgs(dataDir, cfg, opts = {}) {
     const args = [`--user-data-dir=${dataDir}`, '--remote-debugging-port=0', '--no-first-run',
         '--no-default-browser-check',
         // Gắn CDP làm navigator.webdriver = true → trang biết là đang bị điều khiển; cờ này trả về false như người dùng thật.
-        '--disable-blink-features=AutomationControlled'];
+        '--disable-blink-features=AutomationControlled',
+        '--hide-crash-restore-bubble'];
     const proxy = String((cfg && cfg.proxy) || '').trim();
     if (proxy) {
         // Có user:pass thì Chrome không tự đăng nhập được. TỪ CHỐI MỞ chứ không bỏ proxy: bỏ là lặng lẽ chạy bằng IP
@@ -196,6 +197,7 @@ async function openLocal(ext, profileDir, opts = {}) {
         return info;
     }
     try { fs.unlinkSync(path.join(dataDir, 'DevToolsActivePort')); } catch (e) {}
+    markCleanExit(dataDir);
     const cfg = readConfig(profileDir);
     const lopts = { ...opts };
     if (opts.headless && !lopts.userAgent && !hasDisplay(opts.platform || process.platform, opts.env || process.env)) {
@@ -238,14 +240,33 @@ function writeLocalSession(profileDir, ext, info) {
     });
 }
 
-function killTree(pid) {
+async function killTree(pid, waitMs = 5000) {
     if (!pidAlive(pid)) return false;
     try {
         if (process.platform === 'win32') {
-            execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+            // Đóng ÊM trước (taskkill không /F = gửi lệnh đóng cửa sổ): tắt cưỡng bức làm Chrome ghi «thoát không sạch» →
+            // lần mở sau hiện bong bóng «Restore pages? Chrome didn't shut down correctly» ngay trên màn hình người dùng.
+            await new Promise((r) => execFile('taskkill', ['/PID', String(pid), '/T'], { windowsHide: true }, () => r()));
+            for (let t = 0; t < waitMs && pidAlive(pid); t += 250) await new Promise((r) => setTimeout(r, 250));
+            if (pidAlive(pid)) execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
         } else {
             try { process.kill(-pid, 'SIGTERM'); } catch (e) { process.kill(pid, 'SIGTERM'); }
         }
+        return true;
+    } catch (e) { return false; }
+}
+
+/** Ghi «lần trước thoát sạch» vào Preferences của hồ sơ — lỡ bị tắt cưỡng bức (mất điện, khởi động lại server) thì
+ *  lần mở sau cũng không hiện bong bóng «Restore pages?». Chưa có file (lần đầu) → bỏ qua. */
+function markCleanExit(dataDir) {
+    const f = path.join(dataDir, 'Default', 'Preferences');
+    try {
+        const prefs = JSON.parse(fs.readFileSync(f, 'utf-8'));
+        prefs.profile = prefs.profile || {};
+        if (prefs.profile.exit_type === 'Normal' && prefs.profile.exited_cleanly === true) return false;
+        prefs.profile.exit_type = 'Normal';
+        prefs.profile.exited_cleanly = true;
+        fs.writeFileSync(f, JSON.stringify(prefs));
         return true;
     } catch (e) { return false; }
 }
@@ -257,7 +278,7 @@ async function closeLocal(ext, profileDir, opts = {}) {
     try {
         const port = readActivePort(path.join(profileDir, LOCAL_DATA_DIR));
         if (!(port && await portAlive(port))) return false;
-        if (!killTree(sess.pid_browser)) return false;
+        if (!(await killTree(sess.pid_browser))) return false;
         log(`[Local] Đã đóng ${ext.label || ext.browser} của hồ sơ.`);
         return true;
     } finally {
@@ -474,5 +495,5 @@ async function connectExternal(chromium, ext, profileDir, opts = {}) {
 module.exports = {
     externalOf, readConfig, openExternal, closeExternal, closeIfOurs, connectExternal,
     findOpened, readSession, normalizeCdp, ExternalBrowserError, SESSION_FILE,
-    resolveLocal, openLocal, closeLocal, localArgs, readActivePort, LOCAL_DATA_DIR, hasDisplay, headlessUserAgent,
+    resolveLocal, openLocal, closeLocal, localArgs, readActivePort, LOCAL_DATA_DIR, hasDisplay, headlessUserAgent, markCleanExit,
 };
