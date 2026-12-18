@@ -225,6 +225,14 @@ check("G6 không nhóm → nhóm «TubeCLI»; không proxy → chế độ tuỳ
 AL.IX_CALL = lambda a_, b_: (_ for _ in ()).throw(AL.LoginRefused("ixBrowser does not answer at x — open the ixBrowser app"))
 r = client.post("/api/v1/browser/profiles", json={"name": "shop-03", "ixbrowser": True})
 check("G7 app ixBrowser tắt → 400 nói mở app", r.status_code == 400 and "open the ixBrowser app" in r.text, r.text)
+# Lõi CŨ nhận routes.py này qua hot-patch: account_login chưa có create_ix_profile → không mời, bấm thì 400 chứ không 500
+_saved_create = AL.create_ix_profile
+del AL.create_ix_profile
+r = client.get("/api/v1/browser/engine/versions")
+check("G8 lõi cũ (thiếu create_ix_profile) → ixbrowser.installed false", (r.json().get("ixbrowser") or {}).get("installed") is False, r.text[:200])
+r = client.post("/api/v1/browser/profiles", json={"name": "shop-04", "ixbrowser": True})
+check("G9 lõi cũ → 400 «Update TubeCLI», không 500", r.status_code == 400 and "Update TubeCLI" in r.text, r.text)
+AL.create_ix_profile = _saved_create
 
 # ════ E. launch_refusal ════
 check("E1 hồ sơ gốc đã cài, proxy ổn → mở được", br.launch_refusal("chrome1") is None, br.launch_refusal("chrome1"))
