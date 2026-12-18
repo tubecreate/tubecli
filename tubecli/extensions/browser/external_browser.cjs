@@ -141,7 +141,11 @@ function localArgs(dataDir, cfg, opts = {}) {
         '--no-default-browser-check',
         // Gắn CDP làm navigator.webdriver = true → trang biết là đang bị điều khiển; cờ này trả về false như người dùng thật.
         '--disable-blink-features=AutomationControlled',
-        '--hide-crash-restore-bubble'];
+        '--hide-crash-restore-bubble',
+        // Chrome DỰNG TRƯỚC trang khi rê chuột qua tile trang tab mới / gợi ý thanh địa chỉ; bấm vào thì tab đổi sang
+        // trang dựng sẵn theo đường Playwright (connectOverCDP) không theo được → live view bám trang chết, hình đứng
+        // (18/12/2026, tái hiện: rê + bấm tile bot.sannysoft.com trên NTP). Tắt Prerender2 thì theo đúng tab.
+        '--disable-features=Prerender2'];
     const proxy = String((cfg && cfg.proxy) || '').trim();
     if (proxy) {
         // Có user:pass thì Chrome không tự đăng nhập được. TỪ CHỐI MỞ chứ không bỏ proxy: bỏ là lặng lẽ chạy bằng IP

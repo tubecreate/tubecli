@@ -746,7 +746,8 @@ process.on('uncaughtException', (err) => {
     async function triggerImmediateFrame() {
         if (clients.size === 0 || !page) return;
         try {
-            const buffer = await page.screenshot({ type: 'jpeg', quality: 50, caret: 'initial' });
+            // timeout 4 s: trang không hiện (tab nền / trang ẩn của trình duyệt có cửa sổ thật) làm screenshot treo tới 30 s.
+            const buffer = await page.screenshot({ type: 'jpeg', quality: 50, caret: 'initial', timeout: 4000 });
             // Same binary channel as the stream — the two must not disagree
             // about the wire format, or a click would send a frame the client
             // cannot read. This one is never skipped: it exists precisely to
@@ -769,7 +770,7 @@ process.on('uncaughtException', (err) => {
             if (capturing || clients.size === 0 || !page) return;
             capturing = true;
             try {
-                const buffer = await page.screenshot({ type: 'jpeg', quality: 50, caret: 'initial' });
+                const buffer = await page.screenshot({ type: 'jpeg', quality: 50, caret: 'initial', timeout: 4000 });
 
                 // Skip frames identical to the one already on screen. A page
                 // sitting still used to cost five full JPEGs a second for a
@@ -794,6 +795,12 @@ process.on('uncaughtException', (err) => {
 
                 broadcastFrame(buffer);
             } catch (e) {
+                // Trang đang chiếu đã chết mà Playwright chưa báo close (đổi target kiểu lạ ở trình duyệt thật) → chuyển sang
+                // tab còn sống thay vì đứng hình mãi.
+                if (/closed/i.test(String(e && e.message))) {
+                    const rest = context.pages().filter((x) => x !== page && !x.isClosed());
+                    if (rest.length) { try { await switchToPage(rest[rest.length - 1]); } catch (e2) {} }
+                }
             } finally {
                 capturing = false;
             }
@@ -1355,7 +1362,15 @@ process.on('uncaughtException', (err) => {
         });
         p.on('framenavigated', async () => { if (p === page) { broadcast({ type: 'url_changed', url: p.url() }); await triggerImmediateFrame(); } broadcastTabs(); });
         p.on('load', async () => { if (p === page) { broadcast({ type: 'url_changed', url: p.url() }); await triggerImmediateFrame(); } broadcastTabs(); });
-        p.on('close', () => { try { broadcastTabs(); } catch (e) {} });
+        p.on('close', async () => {
+            // Tab ĐANG CHIẾU bị đóng (trang tự đóng, popup đo lường như mc.yandex.ru/metrika/match.html) → quay về tab còn
+            // lại. Trước 18/12/2026 khung giữ nguyên trang đã chết: hình đứng, bấm không thấy gì đổi.
+            if (p === page) {
+                const rest = context.pages().filter((x) => x !== p && !x.isClosed());
+                if (rest.length) { try { await switchToPage(rest[rest.length - 1]); } catch (e) {} }
+            }
+            try { broadcastTabs(); } catch (e) {}
+        });
     }
     async function broadcastTabs() {
         try {
@@ -1413,6 +1428,8 @@ process.on('uncaughtException', (err) => {
     context.on('page', async (np) => {
         attachPageListeners(np);
         try { await np.waitForLoadState('domcontentloaded', { timeout: 8000 }); } catch (e) {}
+        // Trang mở thoáng qua rồi tự đóng (vd. Yandex Metrika trên bot.sannysoft.com) → KHÔNG chuyển khung sang nó.
+        if (np.isClosed()) { broadcastTabs(); return; }
         await switchToPage(np);
     });
 
