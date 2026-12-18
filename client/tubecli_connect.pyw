@@ -541,7 +541,10 @@ def install_command(lang: str = "vi") -> list:
     # Windows qua -RepoUrl, install.sh qua biến TUBECLI_REPO_URL (install-cn.sh tự lo đường đi của nó).
     if IS_WIN:
         repo = f" -RepoUrl {REPO_URL}" if GH_PROXY else ""
+        # PowerShell MỚI không thừa hưởng TLS 1.2 của connect.ps1: Windows Server 2016 / Win10 cũ (PS 5.1) mặc định
+        # chỉ SSL3 + TLS 1.0 ⇒ irm GitHub «Could not create SSL/TLS secure channel» (18/12/2026). 3072 = Tls12.
         ps = ("$ErrorActionPreference='Stop'; "
+              "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
               f"$s = irm {INSTALL_PS1}; "
               f"& ([scriptblock]::Create($s)) -Lang {lang} -NonInteractive{repo}")
         return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]
