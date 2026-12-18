@@ -82,7 +82,23 @@ function fakeSpawn(port, { delay = 50, exit = null } = {}) {
         && a.includes('--no-first-run'), a);
     check('B2 proxy không mật khẩu → --proxy-server', a.includes('--proxy-server=socks5://1.2.3.4:1080'), a);
     check('B3 cỡ cửa sổ', a.includes('--window-size=1280,720'), a);
-    check('B4 headless', eb.localArgs('D', {}, { headless: true }).includes('--headless=new'));
+    {
+        const lin = eb.localArgs('D', {}, { headless: true, platform: 'linux', env: {}, userAgent: 'UA-X' });
+        check('B4 Linux không màn hình: ẩn thật + UA không «Headless»', lin.includes('--headless=new') && lin.includes('--user-agent=UA-X'));
+        const win = eb.localArgs('D', {}, { headless: true, platform: 'win32', env: {} });
+        check('B4a máy có màn hình: KHÔNG --headless (UA lộ HeadlessChrome) — cửa sổ thật đặt ngoài màn hình, không ngủ',
+            !win.some((x) => x.startsWith('--headless')) && win.includes('--window-position=-10000,-10000')
+            && win.includes('--disable-backgrounding-occluded-windows') && !win.some((x) => x.startsWith('--user-agent')));
+        check('B4c Linux có DISPLAY / macOS cũng đi cửa sổ ngoài màn hình',
+            !eb.localArgs('D', {}, { headless: true, platform: 'linux', env: { DISPLAY: ':0' } }).includes('--headless=new')
+            && !eb.localArgs('D', {}, { headless: true, platform: 'darwin', env: {} }).includes('--headless=new'));
+        check('B4d không đòi ẩn → không thêm gì', !eb.localArgs('D', {}, { platform: 'win32' }).some((x) => /headless|window-position/.test(x)));
+        const ua = eb.headlessUserAgent('x', 'edge', () => 'Microsoft Edge 159.0.4402.55 \n');
+        check('B4e UA cho Linux ẩn lấy số bản lớn từ --version (Edge thêm Edg/)',
+            ua === 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0', ua);
+        check('B4f --version hỏng → "" (không ghi UA rác)', eb.headlessUserAgent('x', 'chrome', () => { throw new Error('x'); }) === ''
+            && eb.headlessUserAgent('x', 'chrome', () => 'weird') === '');
+    }
     check('B4b không lộ navigator.webdriver (trang thấy như người dùng thật)',
         eb.localArgs('D', {}, {}).includes('--disable-blink-features=AutomationControlled')
         && !eb.localArgs('D', {}, {}).some((x) => x.startsWith('--enable-automation')));
