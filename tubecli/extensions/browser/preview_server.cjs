@@ -1316,7 +1316,9 @@ process.on('uncaughtException', (err) => {
         if (p.__ssBound) return; p.__ssBound = true;
         // attachMode: KHONG dat lai viewport. Trang thuoc ve agent; doi kich thuoc
         // khung nhin la doi toan bo toa do phan tu ngay giua luc no dang bam.
-        if (!attachMode) p.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
+        // Trình duyệt ngoài (ixBrowser, trình duyệt gốc): cửa sổ thật — ép 1280x800 làm screen/innerWidth lệch khỏi
+        // outerWidth (trang nhận ra màn hình nhỏ hơn cửa sổ). Để nguyên như dòng page.setViewportSize phía dưới.
+        if (!attachMode && !externalSession) p.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
         p.on('filechooser', async (fc) => { activeFileChooser = fc; broadcast({ type: 'file_chooser_open', multiple: fc.isMultiple() }); });
         if (isolateMode) {
             // Người lạ không được ghi file xuống đĩa máy chủ (đầy đĩa, mã độc chờ ai mở).
